@@ -1,6 +1,7 @@
 # Trend Rider
 
-Status: **Phase 1 draft.** Rules fixed, results pending real data.
+Status: **Phase 1.** Rules fixed; development-period (2016–2021) results below.
+Validation (2022–2023) not run yet.
 
 ## Idea
 
@@ -39,9 +40,13 @@ it buys straight away instead of waiting for a fresh cross.
 
 ## What would prove it wrong
 
-_To decide (strategy call). Proposal:_ on the 2022–2023 validation period, a Sharpe
-ratio below half of the 2016–2021 Sharpe, or no improvement in max drawdown over
-buy and hold. A trend filter that doesn't reduce drawdown isn't worth having.
+Decided 2026-12-09. Trend Rider is rejected if, on the 2022–2023 validation period:
+
+- its Sharpe ratio is below half of its 2016–2021 Sharpe (below **0.60**, given the
+  1.21 measured below), **or**
+- its max drawdown is not smaller than buy and hold SPY's over the same period.
+
+A trend filter that doesn't reduce drawdown isn't worth having.
 
 ## Data splits
 
@@ -51,22 +56,62 @@ buy and hold. A trend filter that doesn't reduce drawdown isn't worth having.
 
 ## Phase 1 results (2016–2021, SPY)
 
-_Pending: needs the Alpaca keys and the bar download._
+Run on 2026-12-09: `uv run python -m backend.backtest.run`, 1,511 daily bars
+(2016-01-04 to 2021-12-31), 5 bps slippage per side, $0 commission.
 
 | Metric | Trend Rider | Buy & hold SPY |
 |---|---|---|
-| CAGR | | |
-| Volatility | | |
-| Sharpe | | |
-| Max drawdown (length) | | |
-| Trades | | |
-| Win rate | | |
-| Exposure | | |
+| Final equity | $222,047 | $260,416 |
+| CAGR | 14.2% | 17.3% |
+| Volatility | 11.6% | 17.6% |
+| Sharpe (rf = 0) | **1.21** | 1.00 |
+| Max drawdown | **−14.6%** | −33.8% |
+| Longest time under water | 299 bars | 139 bars |
+| Trades | 8 (1 still open) | 1 |
+| Win rate (closed) | 6 of 7 (86%) | n/a |
+| Avg win / avg loss | $18,291 / −$500 | n/a |
+| Exposure | 83% | 100% |
+
+![Equity curve](img/trend-rider-v0-spy-2016-2021.png)
+
+**Reading it.** Trend Rider made less money than holding SPY (14.2% vs 17.3% a year)
+but with about two thirds of the volatility and less than half the worst drawdown,
+so it comes out ahead on a risk-adjusted basis (Sharpe 1.21 vs 1.00). This is the
+target CLAUDE.md sets. Almost all of the advantage comes from one episode: it
+exited on 2020-03-02, before most of the Covid crash, and missed the −34% fall.
+Re-entering on 2020-05-11 also missed part of the rebound, which is why its time
+under water (299 bars) is longer than buy and hold's: a smaller hole that took
+longer to climb out of. Most of the profit is in two long trades (Nov 2016–Mar
+2018 and May 2020–Oct 2021).
+
+**Caution.** 8 trades and one crash are a very small sample. The Sharpe gap could
+easily come from luck in timing the 2020 exit. The 2022–2023 validation run is
+what decides; that period includes the 2022 bear market, a different kind of
+decline (slow and grinding, not a crash).
 
 ### Hand check (Phase 1 gate)
 
 Five trades rebuilt in a spreadsheet from `bars_with_signals.csv`: EMAs from the
 recursion above, signal at the close, fill at the next open ± 5 bps.
+
+The backtester's trades, for reference (fills include slippage):
+
+| # | Entry | Entry fill | Exit | Exit fill | Shares | P&L |
+|---|---|---|---|---|---|---|
+| 1 | 2016-03-16 | 171.2556 | 2016-10-18 | 183.6781 | 583 | +$7,242 |
+| 2 | 2016-11-16 | 186.7133 | 2018-03-26 | 231.3843 | 574 | +$25,641 |
+| 3 | 2018-05-14 | 241.5207 | 2018-10-16 | 245.2573 | 550 | +$2,055 |
+| 4 | 2019-02-04 | 241.1405 | 2019-06-03 | 246.6366 | 559 | +$3,072 |
+| 5 | 2019-06-12 | 258.8193 | 2019-08-16 | 257.8810 | 533 | −$500 |
+| 6 | 2019-09-09 | 269.5447 | 2020-03-02 | 271.0044 | 510 | +$744 |
+| 7 | 2020-05-11 | 265.6628 | 2021-10-05 | 402.1788 | 520 | +$70,988 |
+| 8 | 2021-10-19 | 420.0599 | open | 445.77 (last close) | 498 | +$12,804 |
+
+Trade 1 entry checked: the 50-bar warm-up ends on 2016-03-15 with EMA20 167.84 >
+EMA50 166.17; fill at the next open 171.17 × 1.0005 = 171.2556;
+floor(100,000 / 171.2556) = 583 shares.
+
+Independent spreadsheet check (the Phase 1 gate, to be done by hand):
 
 | # | Entry date | Entry fill | Exit date | Exit fill | P&L | Matches? |
 |---|---|---|---|---|---|---|

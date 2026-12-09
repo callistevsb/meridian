@@ -123,8 +123,8 @@ Weeks are estimates for a few hours a week alongside classes; the gates matter m
 **Phase 1 checklist:**
 
 - [x] Create the project folder and save this doc as `CLAUDE.md`
-- [ ] Make Alpaca paper API keys and put them in `.env`
-- [ ] Download 10 years of daily bars for the watchlist into DuckDB
+- [x] Make Alpaca paper API keys and put them in `.env`
+- [x] Download 10 years of daily bars for the watchlist into DuckDB
 - [ ] Backtest EMA 20/50 vs buy-and-hold on SPY and check 5 trades by hand
 - [ ] Write `research/trend-rider.md` with the first results
 
@@ -168,3 +168,5 @@ meridian/
 | 2026-12-09 | Costs: $0 commission (configurable), 5 bps slippage per side | Conservative vs SPY's real ~1 bp spread |
 | 2026-12-09 | Download watchlist NVDA, AAPL, MSFT, TSLA, AMZN, META, ASML, SPY; Phase 1 backtest on SPY only | Prototype watchlist; the 7 stocks are hindsight winners (survivorship bias) |
 | 2026-12-09 | Date range for bars: 2016-01-01 to today | Limit of Alpaca's history |
+| 2026-12-09 | Trend Rider rule is state-based: long while EMA20 > EMA50 (buys at end of warm-up if already above) | Same as crossover after the first bar; simpler and stateless |
+| 2026-12-09 | Trend Rider fails if 2022–2023 Sharpe < half of 2016–2021 Sharpe, or its max drawdown is not smaller than SPY buy-and-hold's | A trend filter that doesn't reduce drawdown isn't worth having |
