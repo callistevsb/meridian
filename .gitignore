@@ -1,0 +1,31 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Local data (re-downloadable)
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet
+*.sqlite
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Generated backtest output (keep the folder, not the runs)
+research/results/*
+!research/results/.gitkeep
+
+# Frontend (Phase 4)
+node_modules/
+dist/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,170 @@
+# Meridian — Project Spec for Claude Code
+
+Dec 9, 2026
+
+## Summary
+
+Meridian is a personal trading terminal and strategy lab. It pulls live market data and news, runs systematic strategies, and trades them on an Alpaca **paper** account (simulated money). The prototype on the Design canvas is the visual target (screenshot: `docs/prototype.png`).
+
+The project has three goals, in this order:
+
+1. **Recognition.** A public GitHub repo and write-ups that show research rigor, not just a P&L number.
+2. **Learning and fun.** Build real intuition for markets by testing ideas properly.
+3. **Maybe money, later.** Only after months of honest paper results. No real capital in this project's scope.
+
+This file is read by Claude Code every session. Update the Decisions log (last section) whenever a choice is made.
+
+## Roles and working rules
+
+I make the decisions; Claude Code writes the code and explains it. The goal is that I can defend every design choice in an interview.
+
+**Claude Code should:**
+
+- Propose a short plan before any change that touches more than one module, and wait for my OK.
+- After building something, explain in 3–5 plain sentences what it does and why it was built that way.
+- Ask me before choosing anything strategy-related: entry and exit rules, position sizing, which symbols, risk limits.
+- Write tests for strategy logic and the backtester, and run them before saying something is done.
+- Commit in small steps with clear messages, on a branch per feature.
+
+**Hard safety rules (never break these):**
+
+- **Paper trading only.** The app connects to Alpaca's paper endpoint. No code path to a live account.
+- **Keys stay in `.env`**, which is in `.gitignore`. Never print, log or commit keys. Ship a `.env.example` with empty values.
+- **Every order passes the risk manager** (max position size, max daily loss, max gross exposure). A kill switch in the UI flattens all positions and stops all strategies.
+- **No strategy goes live on paper** until it passes the promotion rules in *Strategy research rules*.
+
+## Tech stack and architecture
+
+A Python backend does the data, strategies and trading; a React frontend only displays and sends commands. The same strategy code runs in the backtester and in live paper trading, so a backtest tests exactly what will trade.
+
+```
+Terminal UI (React + Vite)
+        |  REST + WebSocket
+Backend (Python + FastAPI)
+  Data layer --> Strategy engine --> Risk manager --> Order router
+  (bars, quotes,    ^  runs strategies   (limits,        (sends paper orders,
+   news; DuckDB)    |  emits signals      kill switch)     tracks fills)
+                Backtester (replays history through the same strategy code)
+External services
+  Alpaca market data --> Data layer
+  Claude API (scores headlines -1 to +1) --> Data layer
+  Order router --> Alpaca paper trading
+```
+
+Every order flows left to right through the risk manager before it reaches Alpaca; news goes to Claude for scoring before strategies see it.
+
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Backend | Python 3.12, FastAPI, alpaca-py | Standard in quant work; Alpaca's official SDK |
+| Data | pandas, numpy; DuckDB + Parquet for bars, SQLite for trades | Fast local analysis, no server to run |
+| Backtester | Custom event-driven engine | Same code path as live; easy to explain in interviews |
+| Frontend | React + TypeScript + Vite, Lightweight Charts, Tailwind | Matches the prototype; fast candle rendering |
+| AI | Claude API for headline sentiment | Feeds the News Pulse strategy |
+| Tooling | pytest, ruff, GitHub Actions | Tests and lint run on every push |
+
+## Features
+
+The terminal has eight modules, all on one dark, glassy screen as in the prototype. Each one reads real data from the backend; nothing is hard-coded.
+
+| Module | What it does | Data source |
+| --- | --- | --- |
+| Top bar | Equity, day P&L, index chips, clock, connection status, kill switch | Alpaca account + market data |
+| Ticker tape | Scrolling prices for the watchlist | Live quotes stream |
+| Watchlist | Symbols with price, % change, sparkline; click to load chart; add/remove symbols | Live quotes + daily bars |
+| Chart | Candles, volume, EMA overlays, strategy BUY/SELL markers, timeframes 1m–1D | Historical bars + live bar updates |
+| Strategies | One card per strategy: on/off, live paper P&L, Sharpe, win rate, max drawdown, equity curve | Strategy engine + trade log |
+| Positions and orders | Open positions with live P&L; order history and status | Alpaca positions and orders |
+| Order ticket | Manual paper orders: side, type, quantity, est. value, risk at stop | Alpaca orders via risk manager |
+| Signals and news | Signals from active strategies; headlines with an LLM sentiment score from −1 to +1 | Strategy engine + Alpaca news API |
+
+Later, separate pages: a **Backtest lab** (pick a strategy, symbols and dates, see the equity curve, metrics and trade list) and a **Journal** (every trade with the reason it was taken).
+
+## Strategy research rules
+
+A strategy is a written hypothesis with fixed rules, tested honestly, and kept only if it survives data it has never seen. Aim for "ahead of naive buy-and-hold on a risk-adjusted basis", not for beating the market outright.
+
+**Every strategy starts as a one-page note** in `research/<name>.md`: the idea, why it might work (who is on the other side of the trade), exact entry, exit, sizing and stop rules, and what result would prove it wrong.
+
+**Backtesting discipline:**
+
+- **No look-ahead.** Signals use only data available at that bar's close; orders fill at the next bar's open.
+- **Real costs.** Include commissions (zero at Alpaca, but model it), a spread/slippage estimate per trade, and short borrow where relevant.
+- **Split the data.** Develop on 2015–2021, validate on 2022–2023, and touch 2024–now only once, at the end.
+- **Walk-forward tests** instead of one big optimization. Few parameters; prefer round, sensible values over tuned ones.
+- **Survivorship bias:** test on a fixed universe chosen by rules at each date, or at least note the bias.
+- **Benchmark** every result against buy-and-hold of SPY over the same period.
+
+**Report these metrics for every backtest:** CAGR, annualized volatility, Sharpe and Sortino, max drawdown and its length, win rate, average win vs average loss, number of trades, turnover, exposure time, and the equity curve vs SPY.
+
+**Promotion path:** backtest → out-of-sample check → at least 4 weeks on paper with small size → full paper allocation. A strategy moves forward only if out-of-sample Sharpe is at least half the in-sample Sharpe and max drawdown stays within the limit I set. Failed strategies are kept and written up; a well-documented failure is still a portfolio piece.
+
+**Starting strategies** (placeholders for me to decide on):
+
+1. **Trend Rider:** EMA 20/50 crossover on daily bars with a 2×ATR trailing stop.
+2. **Mean Reversion:** buy liquid large caps when RSI(2) drops under 10 above their 200-day average; exit when RSI(2) rises over 70.
+3. **News Pulse:** an LLM scores headlines; test whether strong scores predict 1–5 day returns before trading anything on it.
+
+## Build phases
+
+The build runs in five phases over about 16 weeks part-time; a phase starts only when the previous gate is passed. The research and the bot come before the UI, so the terminal shows real results when it is built.
+
+1. **Phase 1 · Foundations (weeks 1–3):** repo skeleton, .env, Alpaca paper connection, daily bar download into DuckDB; first backtest of EMA crossover vs buy-and-hold on SPY, checked by hand.
+    - Gate: one backtest reproduced by hand in a spreadsheet.
+2. **Phase 2 · Strategy lab (weeks 4–6):** event-driven backtester with costs, metrics report and walk-forward splits; research notes and results for Trend Rider and Mean Reversion.
+    - Gate: at least one strategy passes the out-of-sample rule.
+3. **Phase 3 · Paper bot (weeks 7–9):** strategy engine, risk manager, order router and kill switch running on a schedule; trade log in SQLite and a daily summary of fills and P&L.
+    - Gate: two weeks running with no unhandled errors.
+4. **Phase 4 · Terminal UI (weeks 10–13):** prototype rebuilt in React on the real backend (chart, watchlist, strategies, positions, ticket); live updates over WebSocket.
+    - Gate: every number on screen comes from the backend.
+5. **Phase 5 · AI and polish (weeks 14–16):** news ingest + Claude sentiment, News Pulse tested as a signal before it trades; Backtest lab page, README with screenshots, first public write-up.
+
+Weeks are estimates for a few hours a week alongside classes; the gates matter more than the dates.
+
+**Phase 1 checklist:**
+
+- [x] Create the project folder and save this doc as `CLAUDE.md`
+- [ ] Make Alpaca paper API keys and put them in `.env`
+- [ ] Download 10 years of daily bars for the watchlist into DuckDB
+- [ ] Backtest EMA 20/50 vs buy-and-hold on SPY and check 5 trades by hand
+- [ ] Write `research/trend-rider.md` with the first results
+
+## Repo layout, first prompt and decisions log
+
+The repo is a monorepo with the Python backend and the web frontend side by side.
+
+```
+meridian/
+  CLAUDE.md            this spec
+  .env.example         ALPACA_KEY_ID=, ALPACA_SECRET_KEY=, ANTHROPIC_API_KEY=
+  backend/
+    api/               FastAPI routes + WebSocket
+    data/              Alpaca clients, bar cache, news ingest
+    engine/            strategy runner, risk manager, order router
+    strategies/        one file per strategy
+    backtest/          event-driven backtester + metrics
+    tests/
+  frontend/            React + Vite terminal UI
+  research/            one note per strategy + results write-ups
+  notebooks/           exploratory analysis
+  docs/                prototype screenshot and other references
+```
+
+**First prompt to paste into Claude Code:**
+
+> Read CLAUDE.md. We're starting Phase 1. Propose a plan for the repo skeleton, the Alpaca paper connection and a simple backtester, then wait for my OK before writing code. Explain each part as you build it.
+
+**Portfolio angle:** keep the repo public from week 1 (keys never in it), write a README with a screenshot and a short demo GIF, and publish one research note per strategy, including the ones that failed. On a CV: "Built a systematic trading terminal and backtesting engine in Python/React; researched and paper-traded 3 strategies with walk-forward validation."
+
+**Decisions log** (add a line each time a choice is made):
+
+| Date | Decision | Why |
+| --- | --- | --- |
+| 2026-12-09 | Paper trading only via Alpaca | Zero financial risk while learning |
+| 2026-12-09 | Visual target = Meridian Design prototype | Agreed look: dark, glassy, data-dense |
+| 2026-12-09 | Development period is 2016–2021 (validate 2022–2023, hold out 2024–now) | Alpaca daily history starts around 2016; one data source beats mixing vendors |
+| 2026-12-09 | Python 3.12 managed with uv, lockfile committed | Reproducible environment for anyone cloning the public repo |
+| 2026-12-09 | Phase 1 Trend Rider = pure EMA 20/50 crossover, long or flat, no ATR stop | Easier to verify 5 trades by hand; the 2×ATR stop is added in Phase 2 |
+| 2026-12-09 | Phase 1 sizing: $100k start, 100% of equity when long, whole shares | Simple and matches the paper account size |
+| 2026-12-09 | Costs: $0 commission (configurable), 5 bps slippage per side | Conservative vs SPY's real ~1 bp spread |
+| 2026-12-09 | Download watchlist NVDA, AAPL, MSFT, TSLA, AMZN, META, ASML, SPY; Phase 1 backtest on SPY only | Prototype watchlist; the 7 stocks are hindsight winners (survivorship bias) |
+| 2026-12-09 | Date range for bars: 2016-01-01 to today | Limit of Alpaca's history |
