@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS bars (
 """
 
 
-def fetch_daily_bars(client, symbols: list[str], start: date, end: date | None = None) -> pd.DataFrame:
+def fetch_daily_bars(
+    client, symbols: list[str], start: date, end: date | None = None
+) -> pd.DataFrame:
     """Download adjusted daily bars and return a flat DataFrame with COLUMNS."""
     # The free plan serves full-market (SIP) history except the last 15 minutes,
     # so stop the request a day back.
