@@ -1,8 +1,8 @@
 # Mean Reversion, close entry (RSI 2)
 
-Status: **Proposed, waiting for approval of criterion 1. Nothing has been run.**
-Approved 2026-12-10: the rules (including sizing at the 3:45 price) and
-criteria 2–6. Criterion 1 was revised before any run (see below).
+Status: **Approved 2026-12-10, before any run:** the rules (including sizing at
+the 3:45 price) and all six criteria. Criterion 1 was revised from the next-open
+note before any run (see below).
 
 > **Designed after seeing results.** This is a variant of
 > [Mean Reversion (next-open entry)](mean-reversion.md), which was rejected at the
@@ -131,7 +131,7 @@ The same as the next-open version, so the two are directly comparable:
   2016–2021. Whatever the result, no further changes to these rules are tested
   on the development data.
 
-## What would prove it wrong (criteria 2–6 approved 2026-12-10; criterion 1 proposed)
+## What would prove it wrong (approved 2026-12-10, locked)
 
 **Development gate (2016–2021).** If either fails, the variant is written up as a
 failure and the 2022–2023 data stays unseen:
