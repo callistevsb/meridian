@@ -1,6 +1,6 @@
 # Trend following across asset classes
 
-Status: **Proposed, waiting for approval. No data downloaded, nothing run.**
+Status: **Rules and criteria approved 2026-12-10, before any data download or run.** Equal weight, idle money in cash at 0%, gate against the equal-weight benchmark.
 
 This is a new idea, not a variant of an earlier one. It shares the word "trend"
 with Trend Rider v0 (rejected), but the hypothesis is different: Trend Rider
@@ -40,7 +40,7 @@ from the falling assets.
   sideways markets. The payoff is avoiding long, deep declines, not beating a
   bull market.
 
-## Rules (proposed)
+## Rules (approved 2026-12-10)
 
 | | |
 |---|---|
@@ -89,7 +89,7 @@ lookback and monthly rebalancing. Nothing is fitted to our data.
   failure, not to certify success. That is one more reason the validation year
   matters.
 
-## What would prove it wrong (proposed, to be approved before any run)
+## What would prove it wrong (approved 2026-12-10, locked)
 
 The point of trend following is **a smaller drawdown for a similar risk-adjusted
 return**, so the gate tests exactly that, against the same ETFs held without the
