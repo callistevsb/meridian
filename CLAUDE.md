@@ -214,3 +214,4 @@ meridian/
 | 2026-12-10 | Manual ticket refuses symbols the strategy currently holds | Alpaca nets positions per symbol; keeps the bot's ledger correct |
 | 2026-12-10 | Bot runs on my Mac as a separate process, kept awake with caffeinate; a missed run is logged, not made up; 3 dry-run sessions before sending orders | Cheapest start; dry run checks live decisions before any order |
 | 2026-12-10 | Dashboard shows the bot's next run in Madrid time, and every trade as chart markers (bot and manual styled differently) plus a trade list under the strategy card | I check the bot from Madrid; see what was traded where |
+| 2026-12-10 | Next research idea: trend following across asset classes (stocks, bonds, gold, commodities, real estate ETFs); note written, rules await approval | New hypothesis with published support; diversification is its main source of edge |
