@@ -3,9 +3,11 @@
 Design notes
 - Full-market (SIP) feed, split- and dividend-adjusted, like the daily bars. The
   free plan serves SIP history except the last 15 minutes; we stop a day back.
-- Regular session only: bars starting 09:30 to 15:55 US/Eastern. Pre- and
-  after-market bars are dropped (CLAUDE.md decision: regular session only).
-  Half days (e.g. day after Thanksgiving) simply end at 12:55.
+- Regular session only, using Alpaca's market calendar: a bar is kept if it
+  starts at or after the day's open and ends by the day's close. Early-close days
+  (13:00, e.g. Christmas Eve) end with the 12:55 bar; SIP data contains
+  after-hours trades on those days, which a fixed 16:00 cut would keep. The
+  calendar is stored in table `sessions`.
 - Timestamps are stored as naive US/Eastern times of the bar's START, so
   "09:30" is the first bar of the day in every season (no DST confusion).
 - Downloads one calendar year per request and replaces each symbol's full
@@ -22,7 +24,7 @@ from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 
 INTRADAY_SYMBOLS = ["SPY", "QQQ"]
 DEFAULT_START = date(2016, 1, 1)
-SESSION_OPEN, SESSION_LAST_BAR = time(9, 30), time(15, 55)
+BAR = timedelta(minutes=5)
 COLUMNS = ["symbol", "ts", "open", "high", "low", "close", "volume"]
 
 SCHEMA = """
@@ -35,7 +37,12 @@ CREATE TABLE IF NOT EXISTS bars_5m (
     close   DOUBLE    NOT NULL,
     volume  DOUBLE    NOT NULL,
     PRIMARY KEY (symbol, ts)
-)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    date   DATE      PRIMARY KEY,
+    open   TIMESTAMP NOT NULL,  -- US/Eastern, naive
+    close  TIMESTAMP NOT NULL
+);
 """
 
 
@@ -48,7 +55,23 @@ def year_chunks(start: date, end: date) -> list[tuple[date, date]]:
     return out
 
 
-def fetch_5m_bars(client, symbols: list[str], start: date, end: date | None = None) -> pd.DataFrame:
+def fetch_calendar(trading_client, start: date, end: date) -> pd.DataFrame:
+    """Market calendar: one row per trading day with its open and close (ET, naive)."""
+    from alpaca.trading.requests import GetCalendarRequest
+
+    cal = trading_client.get_calendar(GetCalendarRequest(start=start, end=end))
+    return pd.DataFrame(
+        {
+            "date": [c.date for c in cal],
+            "open": [c.open for c in cal],
+            "close": [c.close for c in cal],
+        }
+    )
+
+
+def fetch_5m_bars(
+    client, symbols: list[str], sessions: pd.DataFrame, start: date, end: date | None = None
+) -> pd.DataFrame:
     end = end or (datetime.now(UTC) - timedelta(days=1)).date()
     frames = []
     for s, e in year_chunks(start, end):
@@ -60,21 +83,37 @@ def fetch_5m_bars(client, symbols: list[str], start: date, end: date | None = No
             adjustment=Adjustment.ALL,
             feed=DataFeed.SIP,
         )
-        frames.append(normalize_5m(client.get_stock_bars(request).df))
+        frames.append(normalize_5m(client.get_stock_bars(request).df, sessions))
     df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLUMNS)
     return df.drop_duplicates(["symbol", "ts"]).sort_values(["symbol", "ts"]).reset_index(drop=True)
 
 
-def normalize_5m(raw: pd.DataFrame) -> pd.DataFrame:
-    """alpaca-py's (symbol, timestamp UTC) frame -> flat rows, ET naive, regular session."""
+def normalize_5m(raw: pd.DataFrame, sessions: pd.DataFrame) -> pd.DataFrame:
+    """alpaca-py's (symbol, timestamp UTC) frame -> flat rows, ET naive, regular session.
+
+    `sessions`: columns date, open, close (ET naive). Bars on non-trading days are dropped.
+    """
     if raw.empty:
         return pd.DataFrame(columns=COLUMNS)
     df = raw.reset_index()
     et = pd.to_datetime(df["timestamp"], utc=True).dt.tz_convert("America/New_York")
     df["ts"] = et.dt.tz_localize(None)
-    t = et.dt.time
-    df = df[(t >= SESSION_OPEN) & (t <= SESSION_LAST_BAR)]
+    df["date"] = df["ts"].dt.date
+    cal = sessions.assign(date=pd.to_datetime(sessions["date"]).dt.date)
+    df = df.merge(cal.rename(columns={"open": "s_open", "close": "s_close"}), on="date")
+    df = df[
+        (df["ts"] >= pd.to_datetime(df["s_open"]))
+        & (df["ts"] + BAR <= pd.to_datetime(df["s_close"]))
+    ]
     return df[COLUMNS].sort_values(["symbol", "ts"]).reset_index(drop=True)
+
+
+def replace_sessions(con: duckdb.DuckDBPyConnection, sessions: pd.DataFrame) -> None:
+    connect_5m(con)
+    con.execute("DELETE FROM sessions")
+    con.register("incoming", sessions)
+    con.execute("INSERT INTO sessions SELECT date, open, close FROM incoming")
+    con.unregister("incoming")
 
 
 def connect_5m(con: duckdb.DuckDBPyConnection) -> duckdb.DuckDBPyConnection:
