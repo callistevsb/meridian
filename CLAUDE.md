@@ -200,3 +200,4 @@ meridian/
 | 2026-12-10 | ORB falsification: dev gate (Sharpe > SPY, break-even ≥ 10 bps); validation (Sharpe ≥ half dev, drawdown < SPY, ≥ 100 trades) | Same structure as Mean Reversion |
 | 2026-12-10 | Engine supports short positions (intraday only for now) | Needed for long-and-short ORB |
 | 2026-12-10 | Opening range breakout (SPY, QQQ) rejected at the development gate: Sharpe −3.15 after costs, loses money even at zero cost (−39%) | Failed both gate tests; 2022–2023 not spent; no variants proposed, to avoid fitting to seen data |
+| 2026-12-10 | Next strategy: Mean Reversion with close entry, labelled in its note as designed after seeing the next-open results; the backtest models the live order timing (3:45 pm signal, market-on-close order) | Diagnostics showed ~30% of the bounce happened overnight; the 2022–2023 data is still unseen for Mean Reversion |
