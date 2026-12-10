@@ -45,3 +45,41 @@ def test_run_writes_all_outputs(tmp_path, monkeypatch):
     assert {"strategy_before_costs", "strategy_after_costs", "SPY_after_costs"} <= set(
         metrics.columns
     )
+
+
+def test_mean_reversion_run_measures_from_bar_200_with_equal_weight(tmp_path, monkeypatch):
+    from backend.strategies.mean_reversion import UNIVERSE
+
+    rng = np.random.default_rng(2)
+    dates = pd.bdate_range("2016-01-04", "2018-12-31")
+    frames = []
+    for s in UNIVERSE:
+        close = 100 * np.cumprod(1 + rng.normal(0.0005, 0.012, len(dates)))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "symbol": s,
+                    "date": dates.date,
+                    "open": close,
+                    "high": close * 1.01,
+                    "low": close * 0.99,
+                    "close": close,
+                    "volume": 1e6,
+                }
+            )  # fmt: skip
+        )
+    settings = Settings(_env_file=None, data_dir=tmp_path / "data")
+    replace_symbols(connect(settings.duckdb_path), pd.concat(frames))
+    monkeypatch.setattr(run_mod, "get_settings", lambda: settings)
+    monkeypatch.setattr(run_mod, "PROJECT_ROOT", tmp_path)
+    argv = ["run", "--strategy", "mean_reversion", "--end", "2018-12-31"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert run_mod.main() == 0
+
+    out = tmp_path / "research/results/mean_reversion_etf14_2016-01-01_2018-12-31"
+    equity = pd.read_csv(out / "equity.csv", index_col=0, parse_dates=True)
+    assert equity.index[0] == dates[199]  # bar 200: first possible trade
+    metrics = pd.read_csv(out / "metrics.csv", index_col=0)
+    assert {"equal_weight_after_costs", "SPY_after_costs"} <= set(metrics.columns)
+    yearly = pd.read_csv(out / "yearly.csv", index_col=0)
+    assert {"SPY_return_pct", "equal_weight_return_pct"} <= set(yearly.columns)

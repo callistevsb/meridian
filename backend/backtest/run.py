@@ -2,13 +2,18 @@
 
     python -m backend.backtest.run                                  # Trend Rider, SPY, 2016-2021
     python -m backend.backtest.run --symbols SPY QQQ --start 2022-01-01 --end 2023-12-31
+    python -m backend.backtest.run --strategy mean_reversion        # 14 ETFs, 2016-2021
 
 Defaults to the development period (CLAUDE.md: develop on 2016-2021).
 
 Indicators warm up on up to a year of bars before --start (as they would have
 history live); trading and all results start at --start. Where no earlier data
 exists (2016 is where Alpaca's history begins) the run is a cold start.
---cold-start forces a cold start, for comparison. Every run
+--cold-start forces a cold start, for comparison. A strategy that declares
+`min_history` (Mean Reversion: 200 bars for its SMA) is measured from the first
+bar where it could trade when there isn't enough earlier data, and so are its
+benchmarks. Multi-symbol runs add an equal-weight buy-and-hold benchmark of the
+same symbols, bought once and never rebalanced. Every run
 reports the strategy before costs (zero slippage and commission) and after
 costs, against buy-and-hold SPY under the same costs. Output goes to
 research/results/<strategy>_<symbols>_<start>_<end>/:
@@ -39,18 +44,22 @@ from backend.backtest.report import breakeven_bps, cost_sweep, gross_and_net  # 
 from backend.config import PROJECT_ROOT, get_settings  # noqa: E402
 from backend.data.bars import connect, load_bars  # noqa: E402
 from backend.strategies.base import Strategy  # noqa: E402
+from backend.strategies.mean_reversion import UNIVERSE, MeanReversion  # noqa: E402
 from backend.strategies.trend_rider import BuyAndHold, TrendRider  # noqa: E402
 
 DEV_START, DEV_END = date(2016, 1, 1), date(2021, 12, 31)
 BENCHMARK = "SPY"
 BREAKEVEN_CAP = 200.0  # bps per side; search limit for the break-even slippage
-STRATEGY_COLOR, BENCHMARK_COLOR = "#257de0", "#f47230"  # categorical slots 1 and 2
+STRATEGY_COLOR, BENCHMARK_COLOR, EQUAL_COLOR = "#257de0", "#f47230", "#00b894"  # slots 1-3
 
 # name -> function(number of symbols) -> fresh strategy instance
 STRATEGIES: dict[str, Callable[[int], Strategy]] = {
     "trend_rider": lambda n: TrendRider(weight=1 / n),
     "buy_and_hold": lambda n: BuyAndHold(weight=1 / n),
+    "mean_reversion": lambda n: MeanReversion(),
 }
+DEFAULT_SYMBOLS = {"mean_reversion": UNIVERSE}
+UNIVERSE_TAGS = {tuple(UNIVERSE): "etf14"}
 
 
 def spread_labels(values: list[float], min_gap: float) -> list[float]:
@@ -63,13 +72,23 @@ def spread_labels(values: list[float], min_gap: float) -> list[float]:
     return placed
 
 
-def plot_equity(gross: Result, net: Result, bench: Result, label: str, path: Path) -> None:
+def plot_equity(
+    gross: Result,
+    net: Result,
+    bench: Result,
+    label: str,
+    path: Path,
+    equal: Result | None = None,
+) -> None:
     fig, ax = plt.subplots(figsize=(10, 5), dpi=150)
     series = [
         (net, STRATEGY_COLOR, "-", f"{label}, after costs"),
         (gross, STRATEGY_COLOR, "--", f"{label}, before costs"),
         (bench, BENCHMARK_COLOR, "-", f"Buy and hold {BENCHMARK}, after costs"),
     ]
+    if equal is not None:
+        n = len(equal.symbols)
+        series.append((equal, EQUAL_COLOR, "-", f"Equal-weight buy and hold ({n}), after costs"))
     ends = []
     for res, color, style, name in series:
         eq = res.equity["equity"]
@@ -102,7 +121,7 @@ def plot_equity(gross: Result, net: Result, bench: Result, label: str, path: Pat
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--strategy", default="trend_rider", choices=sorted(STRATEGIES))
-    p.add_argument("--symbols", nargs="+", default=["SPY"])
+    p.add_argument("--symbols", nargs="+", help="default: SPY, or the strategy's universe")
     p.add_argument("--start", type=date.fromisoformat, default=DEV_START)
     p.add_argument("--end", type=date.fromisoformat, default=DEV_END)
     p.add_argument("--cash", type=float, default=100_000)
@@ -113,6 +132,7 @@ def main() -> int:
         "--cold-start", action="store_true", help="no warm-up (indicators start at --start)"
     )
     args = p.parse_args()
+    args.symbols = args.symbols or DEFAULT_SYMBOLS.get(args.strategy, ["SPY"])
 
     con = connect(get_settings().duckdb_path)
     load_from = args.start if args.cold_start else args.start - timedelta(days=args.warmup_days)
@@ -132,41 +152,64 @@ def main() -> int:
 
     n = len(args.symbols)
     make = lambda: STRATEGIES[args.strategy](n)  # noqa: E731
+    need = getattr(make(), "min_history", 0)
+    first_tradable = None
+    if not args.cold_start and warmup_bars < need - 1:
+        # Not enough history before --start: measure from the first bar where the
+        # strategy could trade (its `need`-th bar), for strategy and benchmarks alike.
+        timeline = sorted(set().union(*(df.index for df in bars.values())))
+        first_tradable = timeline[need - 1]
+        trade_from = max(trade_from, first_tradable)
     make_bench = lambda: BuyAndHold()  # noqa: E731
     costs = CostModel(args.slippage_bps, args.commission)
     kw = {"initial_cash": args.cash, "trade_from": trade_from}
 
     gross, net = gross_and_net(bars, make, costs, **kw)
     bench_gross, bench_net = gross_and_net(bench_bars, make_bench, costs, **kw)
-    metrics = pd.DataFrame(
-        {
-            "strategy_before_costs": compute_metrics(gross),
-            "strategy_after_costs": compute_metrics(net),
-            f"{BENCHMARK}_before_costs": compute_metrics(bench_gross),
-            f"{BENCHMARK}_after_costs": compute_metrics(bench_net),
-        }
-    )
+    columns = {
+        "strategy_before_costs": compute_metrics(gross),
+        "strategy_after_costs": compute_metrics(net),
+        f"{BENCHMARK}_before_costs": compute_metrics(bench_gross),
+        f"{BENCHMARK}_after_costs": compute_metrics(bench_net),
+    }
+    equal_net = None
+    if n > 1:
+        make_equal = lambda: BuyAndHold(weight=1 / n)  # noqa: E731
+        equal_gross, equal_net = gross_and_net(bars, make_equal, costs, **kw)
+        columns["equal_weight_before_costs"] = compute_metrics(equal_gross)
+        columns["equal_weight_after_costs"] = compute_metrics(equal_net)
+    metrics = pd.DataFrame(columns)
+    yearly = yearly_table(net)
+    yearly[f"{BENCHMARK}_return_pct"] = yearly_table(bench_net)["return_pct"]
+    if equal_net is not None:
+        yearly["equal_weight_return_pct"] = yearly_table(equal_net)["return_pct"]
     sweep = cost_sweep(bars, make, commission=args.commission, **kw)
     breakeven = breakeven_bps(bars, make, commission=args.commission, high=BREAKEVEN_CAP, **kw)
 
-    tag = "-".join(args.symbols)
+    tag = UNIVERSE_TAGS.get(tuple(args.symbols), "-".join(args.symbols))
     suffix = "_cold" if args.cold_start else ""
     name = f"{args.strategy}_{tag}_{args.start}_{args.end}{suffix}"
     out = PROJECT_ROOT / "research" / "results" / name
     out.mkdir(parents=True, exist_ok=True)
     metrics.to_csv(out / "metrics.csv", float_format="%.4f")
-    yearly_table(net).to_csv(out / "yearly.csv", float_format="%.4f")
+    yearly.to_csv(out / "yearly.csv", float_format="%.4f")
     sweep.to_csv(out / "cost_sweep.csv", float_format="%.4f")
     net.trades.to_csv(out / "trades.csv", index=False, float_format="%.4f")
     net.fills.to_csv(out / "fills.csv", index=False, float_format="%.4f")
     net.equity.to_csv(out / "equity.csv", float_format="%.4f")
     for s, df in net.signals.items():
         df.to_csv(out / f"bars_with_signals_{s}.csv", float_format="%.4f")
-    plot_equity(gross, net, bench_net, args.strategy.replace("_", " ").title(), out / "equity.png")
+    label = args.strategy.replace("_", " ").title()
+    plot_equity(gross, net, bench_net, label, out / "equity.png", equal=equal_net)
 
     first, last = net.equity.index[0].date(), net.equity.index[-1].date()
     print(f"{args.strategy} on {tag}, {first} to {last}")
-    if warmup_bars:
+    if first_tradable is not None:
+        print(
+            f"Measured from {trade_from.date()}, bar {need} (first possible trade); "
+            "earlier bars only warm up indicators, for strategy and benchmarks"
+        )
+    elif warmup_bars:
         print(f"Indicators warmed up on {warmup_bars} bars before {trade_from.date()}")
     else:
         print("Cold start: indicators begin at the first bar (no earlier data)")
@@ -174,7 +217,7 @@ def main() -> int:
         f"After costs = {args.slippage_bps} bps slippage per side + ${args.commission} per order\n"
     )
     print(metrics.round(2).to_string())
-    print("\nYear by year (after costs):\n" + yearly_table(net).round(2).to_string())
+    print("\nYear by year (after costs):\n" + yearly.round(2).to_string())
     print("\nCost sweep:\n" + sweep.round(2).to_string())
     if breakeven is None:
         be = "loses money even at zero cost"

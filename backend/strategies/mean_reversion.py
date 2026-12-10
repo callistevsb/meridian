@@ -39,6 +39,7 @@ class MeanReversion:
     weight: float = 0.20
     max_positions: int = 5
     name: str = "mean_reversion"
+    min_history: int = 200  # bars before the first possible signal (SMA200)
     _ind: dict[str, tuple[SMA, RSI]] = field(default_factory=dict, repr=False)
     _held_days: dict[str, int] = field(default_factory=dict, repr=False)
 
