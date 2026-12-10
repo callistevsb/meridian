@@ -30,6 +30,8 @@ class Bar(NamedTuple):
 class Decision:
     target: float
     info: dict[str, float | None] = field(default_factory=dict)
+    # True: trade back to `target` even if it hasn't changed (periodic rebalancing).
+    rebalance: bool = False
 
 
 @dataclass(frozen=True)

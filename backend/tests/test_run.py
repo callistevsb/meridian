@@ -158,3 +158,41 @@ def test_close_entry_run_decides_at_345_and_fills_at_close(tmp_path, monkeypatch
     assert (fills["date"].dt.strftime("%H:%M") == "16:00").all()  # every fill at the close
     metrics = pd.read_csv(out / "metrics.csv", index_col=0)
     assert {"in_market_sharpe", "days_in_market_pct"} <= set(metrics.index)
+
+
+def test_trend_following_run_starts_at_first_month_end_with_monthly_benchmarks(
+    tmp_path, monkeypatch
+):
+    from backend.data.intraday import replace_sessions
+    from backend.strategies.trend_following import ASSETS
+
+    rng = np.random.default_rng(8)
+    dates = pd.bdate_range("2016-01-04", "2017-12-29")
+    frames = []
+    for s in ASSETS:
+        close = 100 * np.cumprod(1 + rng.normal(0.0004, 0.01, len(dates)))
+        frames.append(pd.DataFrame({"symbol": s, "date": dates.date, "open": close,
+                                    "high": close, "low": close, "close": close,
+                                    "volume": 1.0}))  # fmt: skip
+    settings = Settings(_env_file=None, data_dir=tmp_path / "data")
+    con = connect(settings.duckdb_path)
+    replace_symbols(con, pd.concat(frames))
+    replace_sessions(con, pd.DataFrame({"date": dates.date, "open": dates + pd.Timedelta("9h30min"),
+                                        "close": dates + pd.Timedelta("16h")}))  # fmt: skip
+    con.close()
+    monkeypatch.setattr(run_mod, "get_settings", lambda: settings)
+    monkeypatch.setattr(run_mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["run", "--strategy", "trend_following", "--end",
+                                      "2017-12-29"])  # fmt: skip
+    assert run_mod.main() == 0
+
+    out = tmp_path / "research/results/trend_following_assets8_2016-01-01_2017-12-29"
+    equity = pd.read_csv(out / "equity.csv", index_col=0, parse_dates=True)
+    bar253 = dates[252]
+    first_end = max(d for d in dates if d.month == bar253.month and d.year == bar253.year)
+    assert equity.index[0] == first_end  # first possible decision: a month end
+    metrics = pd.read_csv(out / "metrics.csv", index_col=0)
+    assert {"equal_weight_monthly_after_costs", "sixty_forty_after_costs"} <= set(metrics.columns)
+    fills = pd.read_csv(out / "fills.csv", parse_dates=["date"])
+    month_starts = {(d.year, d.month) for d in fills["date"]}
+    assert len(fills["date"].dt.date.unique()) == len(month_starts)  # trades once a month
