@@ -24,7 +24,7 @@ I make the decisions; Claude Code writes the code and explains it. The goal is t
 - After building something, explain in 3–5 plain sentences what it does and why it was built that way.
 - Ask me before choosing anything strategy-related: entry and exit rules, position sizing, which symbols, risk limits.
 - Write tests for strategy logic and the backtester, and run them before saying something is done.
-- Commit in small steps with clear messages, on a branch per feature.
+- Commit in small steps with clear messages, on a branch per feature, and every fix on its own branch too (never commit straight to `main`).
 
 **Hard safety rules (never break these):**
 
@@ -125,8 +125,10 @@ Weeks are estimates for a few hours a week alongside classes; the gates matter m
 - [x] Create the project folder and save this doc as `CLAUDE.md`
 - [x] Make Alpaca paper API keys and put them in `.env`
 - [x] Download 10 years of daily bars for the watchlist into DuckDB
-- [ ] Backtest EMA 20/50 vs buy-and-hold on SPY and check 5 trades by hand
-- [ ] Write `research/trend-rider.md` with the first results
+- [x] Backtest EMA 20/50 vs buy-and-hold on SPY and check 5 trades by hand
+- [x] Write `research/trend-rider.md` with the first results
+
+**Phase 1 gate passed on 2026-12-10:** trades 1–5 of the SPY 2016–2021 backtest reproduced by hand in a spreadsheet.
 
 ## Repo layout, first prompt and decisions log
 
@@ -170,3 +172,5 @@ meridian/
 | 2026-12-09 | Date range for bars: 2016-01-01 to today | Limit of Alpaca's history |
 | 2026-12-09 | Trend Rider rule is state-based: long while EMA20 > EMA50 (buys at end of warm-up if already above) | Same as crossover after the first bar; simpler and stateless |
 | 2026-12-09 | Trend Rider fails if 2022–2023 Sharpe < half of 2016–2021 Sharpe, or its max drawdown is not smaller than SPY buy-and-hold's | A trend filter that doesn't reduce drawdown isn't worth having |
+| 2026-12-10 | Phase 1 gate passed | Trades 1–5 matched by hand in a spreadsheet |
+| 2026-12-10 | Every fix goes on its own branch, like features | Keeps `main` history reviewable |

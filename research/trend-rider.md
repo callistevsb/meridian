@@ -111,15 +111,20 @@ Trade 1 entry checked: the 50-bar warm-up ends on 2016-03-15 with EMA20 167.84 >
 EMA50 166.17; fill at the next open 171.17 × 1.0005 = 171.2556;
 floor(100,000 / 171.2556) = 583 shares.
 
-Independent spreadsheet check (the Phase 1 gate, to be done by hand):
+**Phase 1 gate: passed (2026-12-10).** Trades 1–5 were rebuilt independently in a
+spreadsheet (`research/results/trend_rider_SPY_2016-01-01_2021-12-31/trade_check.xlsx`).
+Opens were read from `bars_with_signals.csv`. Fills (open × 1.0005 to buy,
+× 0.9995 to sell), share counts (cash ÷ buy fill, rounded down, compounding cash)
+and P&L were recalculated by formula. EMA20/EMA50 were recomputed from the closes
+with the recursion above, and each signal day is the first close with EMA20 > EMA50.
 
-| # | Entry date | Entry fill | Exit date | Exit fill | P&L | Matches? |
-|---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
-| 4 | | | | | | |
-| 5 | | | | | | |
+| # | Signal day | Entry date | Entry fill | Shares | Exit date | Exit fill | P&L | Matches? |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 2016-03-15 | 2016-03-16 | 171.2556 | 583 | 2016-10-18 | 183.6781 | +$7,242.34 | Yes |
+| 2 | 2016-11-15 | 2016-11-16 | 186.7133 | 574 | 2018-03-26 | 231.3843 | +$25,641.12 | Yes |
+| 3 | 2018-05-11 | 2018-05-14 | 241.5207 | 550 | 2018-10-16 | 245.2573 | +$2,055.14 | Yes |
+| 4 | 2019-02-01 | 2019-02-04 | 241.1405 | 559 | 2019-06-03 | 246.6366 | +$3,072.33 | Yes |
+| 5 | 2019-06-11 | 2019-06-12 | 258.8193 | 533 | 2019-08-16 | 257.8810 | −$500.14 | Yes |
 
 ## Known biases and limits
 
