@@ -83,3 +83,38 @@ def test_mean_reversion_run_measures_from_bar_200_with_equal_weight(tmp_path, mo
     assert {"equal_weight_after_costs", "SPY_after_costs"} <= set(metrics.columns)
     yearly = pd.read_csv(out / "yearly.csv", index_col=0)
     assert {"SPY_return_pct", "equal_weight_return_pct"} <= set(yearly.columns)
+
+
+def test_intraday_run_uses_5m_bars_and_daily_benchmarks(tmp_path, monkeypatch):
+    from backend.data.intraday import replace_5m, replace_sessions
+
+    rng = np.random.default_rng(4)
+    days = pd.bdate_range("2016-01-04", periods=30)
+    settings = Settings(_env_file=None, data_dir=tmp_path / "data")
+    con = connect(settings.duckdb_path)
+    m5, daily = [], []
+    for s in ["SPY", "QQQ"]:
+        for d in days:
+            ts = pd.date_range(f"{d.date()} 09:30", periods=78, freq="5min")
+            c = 100 * np.cumprod(1 + rng.normal(0, 0.001, 78))
+            m5.append(pd.DataFrame({"symbol": s, "ts": ts, "open": c, "high": c * 1.001,
+                                    "low": c * 0.999, "close": c, "volume": 1.0}))  # fmt: skip
+            daily.append({"symbol": s, "date": d.date(), "open": c[0], "high": c.max(),
+                          "low": c.min(), "close": c[-1], "volume": 78.0})  # fmt: skip
+    replace_5m(con, pd.concat(m5))
+    replace_symbols(con, pd.DataFrame(daily))
+    replace_sessions(con, pd.DataFrame({"date": days.date, "open": days + pd.Timedelta("9h30min"),
+                                        "close": days + pd.Timedelta("16h")}))  # fmt: skip
+    con.close()
+    monkeypatch.setattr(run_mod, "get_settings", lambda: settings)
+    monkeypatch.setattr(run_mod, "PROJECT_ROOT", tmp_path)
+    argv = ["run", "--strategy", "opening_range_breakout", "--end", "2016-02-12"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert run_mod.main() == 0
+
+    out = tmp_path / "research/results/opening_range_breakout_SPY-QQQ_2016-01-01_2016-02-12"
+    equity = pd.read_csv(out / "equity.csv", index_col=0, parse_dates=True)
+    assert str(equity.index[0]) == "2016-01-04 09:30:00"
+    assert (equity.groupby(equity.index.date)["positions"].last() == 0).all()  # flat each night
+    metrics = pd.read_csv(out / "metrics.csv", index_col=0)
+    assert metrics.loc["trades", "SPY_after_costs"] == 1  # daily buy and hold, not intraday

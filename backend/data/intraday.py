@@ -157,3 +157,13 @@ def load_5m(
     df = con.execute(query + " ORDER BY ts", params).df()
     df["ts"] = pd.to_datetime(df["ts"])
     return df.set_index("ts")
+
+
+def load_sessions(con: duckdb.DuckDBPyConnection) -> dict[date, datetime]:
+    """Market calendar: trading date -> session close (ET, naive)."""
+    connect_5m(con)
+    df = con.execute("SELECT date, close FROM sessions").df()
+    return {
+        pd.Timestamp(d).date(): pd.Timestamp(c).to_pydatetime()
+        for d, c in zip(df["date"], df["close"], strict=True)
+    }

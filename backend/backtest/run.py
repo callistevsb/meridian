@@ -3,6 +3,7 @@
     python -m backend.backtest.run                                  # Trend Rider, SPY, 2016-2021
     python -m backend.backtest.run --symbols SPY QQQ --start 2022-01-01 --end 2023-12-31
     python -m backend.backtest.run --strategy mean_reversion        # 14 ETFs, 2016-2021
+    python -m backend.backtest.run --strategy opening_range_breakout   # SPY+QQQ, 5-min bars
 
 Defaults to the development period (CLAUDE.md: develop on 2016-2021).
 
@@ -13,7 +14,10 @@ exists (2016 is where Alpaca's history begins) the run is a cold start.
 `min_history` (Mean Reversion: 200 bars for its SMA) is measured from the first
 bar where it could trade when there isn't enough earlier data, and so are its
 benchmarks. Multi-symbol runs add an equal-weight buy-and-hold benchmark of the
-same symbols, bought once and never rebalanced. Every run
+same symbols, bought once and never rebalanced. Intraday strategies (5-minute
+bars from table bars_5m) are flattened at each session's last bar and need no
+warm-up; their benchmarks are still buy and hold on DAILY bars, so they include
+overnight returns, as a real investor's would. Every run
 reports the strategy before costs (zero slippage and commission) and after
 costs, against buy-and-hold SPY under the same costs. Output goes to
 research/results/<strategy>_<symbols>_<start>_<end>/:
@@ -39,12 +43,18 @@ import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from backend.backtest.engine import CostModel, Result  # noqa: E402
-from backend.backtest.metrics import compute_metrics, yearly_table  # noqa: E402
+from backend.backtest.metrics import (  # noqa: E402
+    compute_metrics,
+    daily_equity,  # noqa: E402
+    yearly_table,
+)
 from backend.backtest.report import breakeven_bps, cost_sweep, gross_and_net  # noqa: E402
 from backend.config import PROJECT_ROOT, get_settings  # noqa: E402
 from backend.data.bars import connect, load_bars  # noqa: E402
+from backend.data.intraday import load_5m, load_sessions  # noqa: E402
 from backend.strategies.base import Strategy  # noqa: E402
 from backend.strategies.mean_reversion import UNIVERSE, MeanReversion  # noqa: E402
+from backend.strategies.opening_range_breakout import OpeningRangeBreakout  # noqa: E402
 from backend.strategies.trend_rider import BuyAndHold, TrendRider  # noqa: E402
 
 DEV_START, DEV_END = date(2016, 1, 1), date(2021, 12, 31)
@@ -57,8 +67,10 @@ STRATEGIES: dict[str, Callable[[int], Strategy]] = {
     "trend_rider": lambda n: TrendRider(weight=1 / n),
     "buy_and_hold": lambda n: BuyAndHold(weight=1 / n),
     "mean_reversion": lambda n: MeanReversion(),
+    "opening_range_breakout": lambda n: OpeningRangeBreakout(weight=1 / n),
 }
-DEFAULT_SYMBOLS = {"mean_reversion": UNIVERSE}
+DEFAULT_SYMBOLS = {"mean_reversion": UNIVERSE, "opening_range_breakout": ["SPY", "QQQ"]}
+INTRADAY = {"opening_range_breakout"}  # run on 5-minute bars, flat by each close
 UNIVERSE_TAGS = {tuple(UNIVERSE): "etf14"}
 
 
@@ -91,7 +103,7 @@ def plot_equity(
         series.append((equal, EQUAL_COLOR, "-", f"Equal-weight buy and hold ({n}), after costs"))
     ends = []
     for res, color, style, name in series:
-        eq = res.equity["equity"]
+        eq = daily_equity(res)
         ax.plot(eq.index, eq.values, color=color, linestyle=style, linewidth=2, label=name)
         ends.append((eq.index[-1], float(eq.iloc[-1])))
     lo, hi = ax.get_ylim()
@@ -135,8 +147,14 @@ def main() -> int:
     args.symbols = args.symbols or DEFAULT_SYMBOLS.get(args.strategy, ["SPY"])
 
     con = connect(get_settings().duckdb_path)
+    intraday = args.strategy in INTRADAY
     load_from = args.start if args.cold_start else args.start - timedelta(days=args.warmup_days)
-    bars = {s: load_bars(con, s, load_from, args.end) for s in args.symbols}
+    if intraday:  # the opening range resets daily: no warm-up needed
+        bars = {s: load_5m(con, s, args.start, args.end) for s in args.symbols}
+        daily = {s: load_bars(con, s, args.start, args.end) for s in args.symbols}
+    else:
+        bars = {s: load_bars(con, s, load_from, args.end) for s in args.symbols}
+        daily = bars
     bench_bars = {BENCHMARK: load_bars(con, BENCHMARK, args.start, args.end)}
     missing = [s for s, df in {**bars, **bench_bars}.items() if df.empty]
     if missing:
@@ -151,7 +169,15 @@ def main() -> int:
     warmup_bars = max(int((df.index < trade_from).sum()) for df in bars.values())
 
     n = len(args.symbols)
-    make = lambda: STRATEGIES[args.strategy](n)  # noqa: E731
+    if intraday:
+        closes = load_sessions(con)
+
+        def make() -> Strategy:
+            s = STRATEGIES[args.strategy](n)
+            s.session_close = closes
+            return s
+    else:
+        make = lambda: STRATEGIES[args.strategy](n)  # noqa: E731
     need = getattr(make(), "min_history", 0)
     first_tradable = None
     if not args.cold_start and warmup_bars < need - 1:
@@ -163,9 +189,12 @@ def main() -> int:
     make_bench = lambda: BuyAndHold()  # noqa: E731
     costs = CostModel(args.slippage_bps, args.commission)
     kw = {"initial_cash": args.cash, "trade_from": trade_from}
+    bench_kw = {"initial_cash": args.cash, "trade_from": trade_from.normalize()}
+    if intraday:
+        kw["flatten_at_session_end"] = True
 
     gross, net = gross_and_net(bars, make, costs, **kw)
-    bench_gross, bench_net = gross_and_net(bench_bars, make_bench, costs, **kw)
+    bench_gross, bench_net = gross_and_net(bench_bars, make_bench, costs, **bench_kw)
     columns = {
         "strategy_before_costs": compute_metrics(gross),
         "strategy_after_costs": compute_metrics(net),
@@ -175,7 +204,7 @@ def main() -> int:
     equal_net = None
     if n > 1:
         make_equal = lambda: BuyAndHold(weight=1 / n)  # noqa: E731
-        equal_gross, equal_net = gross_and_net(bars, make_equal, costs, **kw)
+        equal_gross, equal_net = gross_and_net(daily, make_equal, costs, **bench_kw)
         columns["equal_weight_before_costs"] = compute_metrics(equal_gross)
         columns["equal_weight_after_costs"] = compute_metrics(equal_net)
     metrics = pd.DataFrame(columns)
