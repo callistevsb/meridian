@@ -213,3 +213,48 @@ def test_after_close_writes_summary(tmp_path, monkeypatch, hour):
 
 def test_date_helpers():
     assert date(2026, 12, 10).isoformat() == "2026-12-10"
+
+
+def test_try_runs_never_mix_into_the_real_run(tmp_path, monkeypatch):
+    """A manual `try` (here: would buy XLE) followed by the real dry run (XLE no
+    longer signals): the count, last run, decisions, check and summary must all
+    describe the real run only. The try stays in the store, tagged as a trial."""
+    from backend.api.trading import strategy_card
+    from backend.config import Settings
+
+    closes, _ = synthetic(UNIVERSE, n=260, seed=3)
+    now = at_et(closes.index[-1], 15, 45)
+    bot, broker, store, today = make_bot(tmp_path, now)
+    monkeypatch.setattr("backend.config.get_settings",
+                        lambda: Settings(_env_file=None, data_dir=tmp_path))  # fmt: skip
+    store.set_flag("enabled:mean_reversion_close", True)
+    quiet = dict(bot.data.prices)
+    force_signal(bot, today)
+    tried = bot.run_once(today, now, at_et(today, 16, 0), force_dry_run=True)
+    assert any(o["symbol"] == "XLE" for o in tried["orders"])
+    assert bot.dry_runs == [] and store.get_flag("last_run") is None
+
+    bot.data.prices = quiet
+    broker.prices.update(quiet)
+    real = bot.run_once(today, now, at_et(today, 16, 0))
+    assert not any(o["symbol"] == "XLE" for o in real["orders"])
+    assert bot.dry_runs == [str(today)]
+
+    # a later try doesn't replace the real run on the dashboard either
+    force_signal(bot, today)
+    bot.clock = lambda: now + timedelta(minutes=1)  # a later try gets its own id
+    bot.run_once(today, now, at_et(today, 16, 0), force_dry_run=True)
+    bot.clock = lambda: now
+    bot.data.prices = quiet
+    assert store.get_flag("last_run")["at"] == store.decisions("mean_reversion_close")[0]["run_at"]
+    card = strategy_card(bot.router, store, None)
+    assert {d["symbol"]: d["action"] for d in card["last_decisions"]}.get("XLE") == "none"
+    assert len(store.decisions("mean_reversion_close", 500, include_trials=True)) == 3 * len(
+        UNIVERSE
+    )
+
+    text = bot.after_close(today, now)
+    assert "all match" in text
+    table = [line for line in text.splitlines() if line.startswith("| buy") or "XLE" in line]
+    assert not any("XLE" in line for line in table)
+    assert "2 test run(s) with `try`" in text
