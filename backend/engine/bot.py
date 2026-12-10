@@ -55,6 +55,13 @@ SIZING_SLIPPAGE = 5 / 10_000  # same cash buffer as the backtest's cost model
 HISTORY_DAYS = 420  # calendar days of daily closes (> 200 trading days)
 STALE_PRICE = timedelta(minutes=30)
 DRY_RUNS_REQUIRED = 3
+
+
+def is_trial(client_order_id: str | None) -> bool:
+    """Orders from a manual `try` run (never sent, never counted)."""
+    return "-try" in (client_order_id or "")
+
+
 LABEL = "Mean Reversion (close entry) · EXPERIMENTAL, NOT VALIDATED · forward test"
 
 
@@ -271,9 +278,13 @@ class Bot:
         fills = self.router.bot_fills()
         plan = plan_orders(closes, prices, fills, self.sleeve_start(), session)
         run_at = now_iso()
+        # A manual `try` is tagged as a trial: kept for the record, but never read as
+        # the day's run (count, last run, Signals panel, after-close check, summary).
+        trial = {"trial": True} if force_dry_run else {}
         for s, d in plan.decisions.items():
             self.store.add_decision(run_at, STRATEGY, s, d["price"], d["action"],
-                                    {**d["info"], "session": str(session)}, dry)  # fmt: skip
+                                    {**d["info"], "session": str(session), **trial},
+                                    dry)  # fmt: skip
         state = self.router.account_state()
         results = []
         for o in sorted(plan.orders, key=lambda o: o["side"] != "sell"):  # sells first
@@ -299,7 +310,8 @@ class Bot:
         self.store.event(kind, f"{session}: {len(results)} order(s) "
                          f"{'recorded (dry run)' if dry else 'sent'}; stale prices: "
                          f"{', '.join(stale) or 'none'}", summary)  # fmt: skip
-        self.store.set_flag("last_run", {"at": run_at, "session": str(session), "dry_run": dry})
+        flag = "last_try" if force_dry_run else "last_run"
+        self.store.set_flag(flag, {"at": run_at, "session": str(session), "dry_run": dry})
         return summary
 
     # ---- after the close
@@ -307,6 +319,8 @@ class Bot:
         self.router.sync()
         today = [d for d in self.store.decisions(STRATEGY, 100) if d["info"].get("session")
                  == str(session)]  # fmt: skip
+        if today:  # the day's real run only (the latest, if it was ever run twice)
+            today = [d for d in today if d["run_at"] == today[0]["run_at"]]
         check = ""
         if today:
             try:
@@ -339,7 +353,9 @@ class Bot:
         for p in self.router.trading.get_all_positions():
             latest[p.symbol] = float(p.current_price or 0)
         sl = ledger.sleeve(self.sleeve_start(), fills, latest)
-        rows = [o for o in self.store.orders() if o["created_at"][:10] >= str(session)]
+        day = [o for o in self.store.orders() if o["created_at"][:10] >= str(session)]
+        rows = [o for o in day if not is_trial(o["client_order_id"])]
+        trials = [o for o in day if is_trial(o["client_order_id"])]
         lines = [
             f"# Daily summary {session}", "", f"**{LABEL}**", "",
             f"- Mode: {self.mode}{' (dry run: no orders sent)' if self.mode != 'live' else ''}",
@@ -356,6 +372,11 @@ class Bot:
                       if o["filled_qty"] else "")  # fmt: skip
             lines.append(f"| {o['side']} {o['qty']:g} {o['symbol']} | {o['source']} | "
                          f"{o['status']} | {filled} | {o['reason'] or ''} |")  # fmt: skip
+        if trials:
+            runs = len({o["client_order_id"].rsplit("-try", 1)[1] for o in trials})
+            note = (f"_Not counted: {runs} test run(s) with `try` ({len(trials)} order(s), "
+                    "nothing sent) are left out of this summary._")  # fmt: skip
+            lines += ["", note]
         text = "\n".join(lines) + "\n"
         out = get_settings().data_dir / "summaries" / f"{session}.md"
         out.parent.mkdir(parents=True, exist_ok=True)

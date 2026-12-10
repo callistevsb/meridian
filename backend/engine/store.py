@@ -168,9 +168,13 @@ class Store:
             [run_at, strategy, symbol, price, action, json.dumps(info), int(dry_run)],
         )
 
-    def decisions(self, strategy: str, limit: int = 200) -> list[dict]:
+    def decisions(
+        self, strategy: str, limit: int = 200, include_trials: bool = False
+    ) -> list[dict]:
+        """Latest decisions first. Trials (manual `try` runs) are left out unless asked."""
+        trials = "" if include_trials else "AND coalesce(json_extract(info, '$.trial'), 0) = 0 "
         rows = self._con.execute(
-            "SELECT * FROM decisions WHERE strategy = ? ORDER BY id DESC LIMIT ?",
+            f"SELECT * FROM decisions WHERE strategy = ? {trials}ORDER BY id DESC LIMIT ?",
             [strategy, limit],
         )
         return [{**dict(r), "info": json.loads(r["info"])} for r in rows]

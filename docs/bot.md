@@ -76,7 +76,10 @@ If the strategy is off, the bot process keeps running but skips the run.
 uv run python -m backend.engine.bot try
 ```
 One immediate dry run on the latest prices. Nothing is sent, and it doesn't
-count toward the dry runs. Use it to check that keys, data and decisions work.
+count toward the dry runs. It is stored as a *trial*: left out of the daily
+summary (which only notes how many test runs there were), the after-close check,
+the dashboard's last run and the Signals panel. Use it to check that keys, data
+and decisions work.
 
 ```bash
 uv run python -m backend.engine.bot go-live
@@ -106,7 +109,10 @@ To recover: **Killed · re-arm** (type `REARM`), then switch the strategy back o
 
 ## The dashboard
 
-Two Terminal windows, one command each:
+Start the two servers yourself, in two Terminal windows, one command each.
+Servers that Claude starts from a chat session belong to that session, and the
+app stops them when the session ends. On 10 Dec that is why the API went down
+while the page stayed open. Neither server is needed for the bot to trade.
 
 ```bash
 uv run uvicorn backend.api.app:app --host 127.0.0.1 --port 8000
