@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getJSON } from "./api";
+import { type Health, initialHealth, nextHealth } from "./health";
 
 // Poll a GET endpoint. Keeps the last good data if a later request fails.
 export function usePoll<T>(path: string | null, intervalMs: number) {
@@ -95,4 +96,36 @@ export function useFlash(value: number | undefined) {
     }
   }, [value]);
   return flash;
+}
+
+// Polls /api/health; `onBack` runs when the backend answers again after an outage.
+export function useBackendHealth(intervalMs = 5_000, onBack?: () => void) {
+  const [health, setHealth] = useState<Health>(initialHealth);
+  const back = useRef(onBack);
+  back.current = onBack;
+  const state = useRef<Health>(initialHealth);
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      let ok = false;
+      try {
+        const r = await fetch("/api/health", { signal: AbortSignal.timeout(3_000), cache: "no-store" });
+        ok = r.ok;
+      } catch {
+        ok = false; // refused, proxy error or timeout
+      }
+      if (!alive) return;
+      const prev = state.current;
+      state.current = nextHealth(prev, ok, Date.now());
+      setHealth(state.current);
+      if (prev.online === false && state.current.online) back.current?.();
+    };
+    check();
+    const id = setInterval(check, intervalMs);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [intervalMs]);
+  return health;
 }

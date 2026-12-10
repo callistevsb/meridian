@@ -221,3 +221,4 @@ meridian/
 | 2026-12-10 | Engine: a Decision can ask to rebalance an unchanged target (long only) | Monthly reset to 1/8 for trend following and its benchmarks |
 | 2026-12-10 | Manual `try` runs are stored as trials: excluded from the dry-run count, daily summary, after-close check, last run and Signals panel; the 10 Dec test run was tagged, not deleted | The 10 Dec summary listed the test run's orders next to the real dry run's |
 | 2026-12-10 | Dashboard servers are started by me in Terminal, not from a Claude session | The app stops servers a Claude session started when that session ends |
+| 2026-12-10 | Dashboard shows a "Backend offline" banner after 2 missed /api/health checks (5 s apart): time it went down, how old the numbers are, page dimmed; reloads when back | Stale numbers looked live when the API stopped |
