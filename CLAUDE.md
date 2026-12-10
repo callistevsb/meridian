@@ -194,3 +194,4 @@ meridian/
 | 2026-12-10 | Trend Rider variants can only be validated on the 2024–now holdout | 2022–2023 has been seen for Trend Rider |
 | 2026-12-10 | Mean Reversion rules and falsification criteria approved as written in research/mean-reversion.md | Fixed before any backtest or data look |
 | 2026-12-10 | Mean Reversion development results measured from the 200th bar (first possible trade), for strategy and benchmarks | Same principle as warm-up: don't credit the benchmark with months the strategy couldn't trade |
+| 2026-12-10 | Mean Reversion (next-open entry) rejected at the development gate: Sharpe 0.08 vs SPY 1.03, break-even 6.1 bps (needed ≥ 10) | Failed both gate tests; 2022–2023 not spent on it; kept as a documented failure |

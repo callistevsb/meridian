@@ -1,7 +1,8 @@
 # Mean Reversion (RSI 2)
 
-Status: **Rules and criteria approved 2026-12-10.** Fixed before any backtest was
-run or any data for this strategy was looked at.
+Status: **Rejected at the development gate (2026-12-10).** Rules and criteria were
+approved before any backtest or data look. On 2016–2021 it failed both gate
+tests, so the 2022–2023 validation data was not spent on it. Results below.
 
 ## Idea
 
@@ -133,3 +134,109 @@ failure and the validation data is not spent on it:
 4. Development backtest 2016–2021: before and after costs, cost sweep, year by
    year, both benchmarks. Apply the development gate.
 5. Only if it passes: the 2022–2023 validation, once.
+
+## Development results (2016–2021), run 2026-12-10
+
+`uv run python -m backend.backtest.run --strategy mean_reversion`. Measured from
+2016-10-17 (bar 200, the first possible signal) to 2021-12-31, for the strategy
+and both benchmarks. Before costs = 0; after costs = 5 bps slippage per side.
+
+**Independent check:** `research/checks/mean_reversion_crosscheck.py` re-implements
+the rules from this note with its own RSI, SMA and portfolio loop (nothing shared
+with the engine except the data loader). It reproduces all 395 trades (symbol,
+dates, share counts) and the final equity to the cent.
+
+### Verdict: fails the development gate
+
+| Gate test | Required | Result | Pass? |
+|---|---|---|---|
+| After-cost Sharpe above buy and hold SPY's | > 1.03 | **0.08** | No |
+| Break-even slippage | ≥ 10 bps per side | **6.1 bps** | No |
+
+It fails even before costs: Sharpe 0.25.
+
+| Metric | Before costs | After costs | Buy & hold SPY | Equal-weight 14 ETFs |
+|---|---|---|---|---|
+| Final equity | $110,165 | $101,777 | $242,216 | $226,365 |
+| CAGR | 1.9% | 0.3% | 18.5% | 17.0% |
+| Volatility | 8.9% | 8.9% | 18.0% | 18.4% |
+| Sharpe | 0.25 | 0.08 | 1.03 | 0.95 |
+| Sortino | 0.34 | 0.11 | 1.42 | 1.31 |
+| Max drawdown (days under water) | −17.5% (916) | −20.0% (1,003) | −33.8% (139) | −35.2% (139) |
+| Trades | 395 | 395 | 1 | 14 |
+| Win rate | 66.6% | 64.8% | | |
+| Avg win / avg loss | $260 / −$441 | $236 / −$421 | | |
+| Avg holding | 4.9 days | 4.9 days | | |
+| Exposure (any position) / avg invested | 54% / 29% | 54% / 29% | 100% | 100% |
+| Costs paid | $0 | $7,765 | $50 | $50 |
+
+| Year | Mean Reversion | SPY | Equal weight |
+|---|---|---|---|
+| 2016 (from Oct 17) | +1.5% | +4.9% | +5.2% |
+| 2017 | +4.8% | +21.7% | +19.9% |
+| 2018 | −11.1% | −5.0% | −5.7% |
+| 2019 | +0.1% | +31.1% | +28.9% |
+| 2020 | −1.6% | +18.4% | +15.9% |
+| 2021 | +9.3% | +28.6% | +27.4% |
+
+Cost sweep (total return): +10.2% at 0 bps, +6.7% at 2, +1.8% at 5, −5.9% at 10,
+−19.6% at 20 bps per side.
+
+![Development equity curve](img/mean-reversion-etf14-2016-2021.png)
+
+### Why it failed (diagnostics on the development data, not new tests)
+
+- **The edge per trade is about the size of the cost.** The average trade made
+  +13.9 bps before costs (entry open to exit open). Our cost assumption takes
+  10 bps per round trip, leaving almost nothing; that's why break-even sits at
+  6 bps per side.
+- **The next-open entry gives part of the bounce away.** From the signal close to
+  the next open, prices rose +6.1 bps on average (57% of signals gapped up).
+  Measured from the signal close, the move to the exit was +20.2 bps; we captured
+  +13.9. About 30% of the bounce happened overnight, before we could buy. This was
+  the main risk named in the note before the test.
+- **The losers are the dips that don't bounce.** 363 trades exited on RSI(2) > 70:
+  70% winners, +51 bps on average. The 32 that hit the 10-day time stop were all
+  losers, −403 bps on average, and wiped out most of the gains. The worst trades
+  are the starts of real sell-offs: XLE in Feb 2018 (−11%), XLE in Jan 2020, XLI
+  going into the Feb 2020 crash.
+- **Signals arrive together.** 269 qualifying signals were skipped because all 5
+  slots were full: on sell-off days many ETFs become oversold at once, so the
+  "5 positions" are mostly one bet on US stocks bouncing.
+- **Mostly in cash in a strong bull market.** On average 1.5 positions were held,
+  29% of equity invested. Its low volatility (8.9%) and smaller drawdown come
+  from sitting out, not from skill. Even on a risk-adjusted basis (Sharpe), it is
+  far behind simply holding the ETFs.
+
+### What this means for the project
+
+- Under the approved rules, Mean Reversion (next-open entry) is rejected and will
+  not trade on paper. The 2022–2023 data stays unseen for this strategy family.
+- The diagnostics point at the entry timing: buying near the close of the signal
+  day would have captured more of the move (+20 bps per trade before costs in this
+  period). That is still thin against costs, and it would be a **new** strategy
+  with its own note, designed after seeing these results. It would need a way to
+  trade before the close with a price known in advance (market-on-close orders
+  using a signal from shortly before the close), and its own falsification
+  criteria, set before testing.
+- Kept in the repo, with its tests and cross-check, as a documented failure.
+
+## Interview explanation: who is on the other side of the trade
+
+Mean reversion is a bet that you're being paid to provide liquidity. When an
+ETF falls sharply over two days, much of the selling usually comes from people
+who *have* to sell, not from people who know something: funds meeting
+redemptions, traders hitting stop-losses or margin calls, risk models cutting
+exposure after volatility jumps. They want out now and accept a worse price to
+get it. The buyer is effectively selling them immediacy, like a market maker
+who buys at the bid. Once the forced selling stops, the price tends to drift back,
+and that drift is the buyer's payment. The 200-day filter exists because in a
+real downtrend the sellers are often right, so the bounce doesn't come.
+
+Why it didn't pay here, in one line: **the payment for that liquidity was about
+as large as the cost of trading, and buying at the next morning's open handed
+roughly a third of it to whoever bought at the close.** The professionals on the
+other side of a slow daily strategy (market makers, closing-auction traders)
+collect the overnight part first. The idea isn't wrong, but a retail version
+trading at the next open, after costs, didn't earn it in 2016–2021.
+
