@@ -1,7 +1,7 @@
 # Mean Reversion (RSI 2)
 
-Status: **Draft rules, awaiting approval.** No backtest has been run and no data
-for this strategy has been looked at. Rules are fixed before any result is seen.
+Status: **Rules and criteria approved 2026-12-10.** Fixed before any backtest was
+run or any data for this strategy was looked at.
 
 ## Idea
 
@@ -55,6 +55,11 @@ avg = (avg_prev × 1 + today) / 2. RSI = 100 − 100 / (1 + avg_gain / avg_loss)
 100 if avg_loss = 0. This is `backend/strategies/indicators.py`, tested against
 the definition.
 
+**Free slot, precisely:** at the close of day *t*, a slot is free if fewer than 5
+positions will still be held after the next open, i.e. held positions minus those
+whose exit is decided at the same close. A slot freed by an exit is reused by an
+entry decided at the same close; at the next open, sells execute before buys.
+
 **Signal timing:** everything uses only data up to day *t*'s close; orders fill at
 day *t+1*'s open (same engine as Trend Rider, already hand-checked).
 
@@ -62,12 +67,14 @@ day *t+1*'s open (same engine as Trend Rider, already hand-checked).
 
 - Development: 2016–2021. The SMA(200) needs 200 bars, and Alpaca's history starts
   in January 2016, so the first possible signal is around mid-October 2016. That
-  leaves about 5¼ years of development data.
+  leaves about 5¼ years of development data. Results for the strategy **and** both
+  benchmarks are measured from the 200th bar, the first day the strategy could
+  trade; the bars before it only warm up the indicators.
 - Validation: 2022–2023, run **once**, with indicators warmed up on 2021 (the method
   used for Trend Rider).
 - Holdout: 2024–now, untouched until the end of the project.
 
-## What would prove it wrong (proposal: your call)
+## What would prove it wrong (approved 2026-12-10)
 
 **Development gate (2016–2021).** If either fails, the strategy is written up as a
 failure and the validation data is not spent on it:

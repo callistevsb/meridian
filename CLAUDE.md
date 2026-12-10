@@ -192,3 +192,5 @@ meridian/
 | 2026-12-10 | Validation runs warm indicators up on the year before the period; trading and results start at the period start | Live, indicators have history; a cold start sits out the first bars and biases results |
 | 2026-12-10 | Trend Rider v0 rejected: 2022–2023 Sharpe −0.68 (needed ≥ 0.605), max drawdown 26.0% vs SPY 24.75% | Failed both pre-set criteria; kept frozen as the slow baseline, never promoted to paper |
 | 2026-12-10 | Trend Rider variants can only be validated on the 2024–now holdout | 2022–2023 has been seen for Trend Rider |
+| 2026-12-10 | Mean Reversion rules and falsification criteria approved as written in research/mean-reversion.md | Fixed before any backtest or data look |
+| 2026-12-10 | Mean Reversion development results measured from the 200th bar (first possible trade), for strategy and benchmarks | Same principle as warm-up: don't credit the benchmark with months the strategy couldn't trade |
