@@ -1,6 +1,8 @@
 # Mean Reversion, close entry (RSI 2)
 
-Status: **Proposed, waiting for approval. Nothing has been run.**
+Status: **Proposed, waiting for approval of criterion 1. Nothing has been run.**
+Approved 2026-12-10: the rules (including sizing at the 3:45 price) and
+criteria 2–6. Criterion 1 was revised before any run (see below).
 
 > **Designed after seeing results.** This is a variant of
 > [Mean Reversion (next-open entry)](mean-reversion.md), which was rejected at the
@@ -129,14 +131,37 @@ The same as the next-open version, so the two are directly comparable:
   2016–2021. Whatever the result, no further changes to these rules are tested
   on the development data.
 
-## What would prove it wrong (proposed, to be approved before any run)
+## What would prove it wrong (criteria 2–6 approved 2026-12-10; criterion 1 proposed)
 
 **Development gate (2016–2021).** If either fails, the variant is written up as a
 failure and the 2022–2023 data stays unseen:
 
-1. After-cost Sharpe above buy-and-hold SPY's over the same period (1.03 from
-   2016-10-17).
+1. **In-market Sharpe** above buy-and-hold SPY's Sharpe over the same period
+   (1.03 from 2016-10-17). In-market Sharpe is the after-cost Sharpe computed
+   only on the days the strategy was exposed: day *t* counts if at least one
+   position was held at the close of day *t−1*. Daily returns are from the
+   official-close equity, annualized with √252, and the risk-free rate is 0%, as
+   for every other Sharpe here. The full-period Sharpe and the fraction of days
+   in the market are reported next to it.
 2. Break-even slippage of at least **10 bps per side**.
+
+**Why criterion 1 uses in-market Sharpe (changed from the next-open note before
+any run).** With a 0% risk-free rate, the *size* of the position doesn't change
+Sharpe: 20% in SPY has the same Sharpe as 100%. What lowers it is being *out of
+the market on some days*: a strategy that is invested on a fraction *p* of days
+has roughly √*p* times the Sharpe it earns while invested. The full-period test
+therefore asks an on/off strategy to beat SPY by a margin it cannot control
+(about 1.03 / √0.54 ≈ 1.4 while invested, at the next-open version's 54% of days
+in the market). In-market Sharpe asks the question that matters: per unit of
+risk taken while it holds positions, does the rule beat simply holding SPY? The
+idle days are capital another strategy could use.
+
+**It's not a free pass.** The next-open version would still fail by a wide
+margin: about 0.08 / √0.54 ≈ 0.11 (an estimate from its published numbers, not a
+new test). Two safeguards stay: criterion 2 (costs) is unchanged, and
+criterion 5 stops a rule that trades rarely from passing on a few lucky days.
+Criteria 3 and 4 are unchanged: criterion 3 compares the full-period Sharpe in
+development and validation, so like is compared with like.
 
 **Validation (2022–2023).** Rejected if any of these hold:
 
@@ -148,8 +173,10 @@ failure and the 2022–2023 data stays unseen:
    per trade was about the size of the cost, so the validation has to show the
    cost margin wasn't a feature of the period the fix was designed on.
 
-Criteria 1–5 are exactly the next-open ones, so the two versions are judged the
-same way. Criterion 6 is the price of having designed this after looking.
+Criteria 2–5 are exactly the next-open ones. Criterion 1 is changed for the
+reason above, and the next-open version's in-market Sharpe will be reported
+alongside it, so both versions are judged on the same measure. Criterion 6 is
+the price of having designed this after looking.
 
 ## Expected result (written before any run)
 
@@ -158,10 +185,10 @@ same way. Criterion 6 is the price of having designed this after looking.
   next open changes the exit side too, so the true figure isn't known in advance,
   but a gross edge near **20 bps per round trip** would put break-even slippage
   near **10 bps per side**: right at the gate.
-- **Criterion 1 will probably fail.** The next-open version held on average 29%
-  of equity. A strategy that is mostly in cash needs a very high return on the
-  money it does invest to match a fully invested SPY's Sharpe of 1.03 in a strong
-  bull market. Recovering a few bps per trade is unlikely to close that gap.
+- **Criterion 1 is uncertain, more likely a fail.** The next-open version's
+  in-market Sharpe was roughly 0.11. Recovering the overnight part could roughly
+  double the edge per trade, but going from about 0.1 to above 1.03 would need a
+  much larger improvement than the diagnostics suggest.
 - Writing this down now is the point: if the result is much better than this, it
   needs a hard look for a bug or look-ahead before anyone believes it.
 
