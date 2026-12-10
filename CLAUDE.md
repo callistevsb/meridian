@@ -195,3 +195,7 @@ meridian/
 | 2026-12-10 | Mean Reversion rules and falsification criteria approved as written in research/mean-reversion.md | Fixed before any backtest or data look |
 | 2026-12-10 | Mean Reversion development results measured from the 200th bar (first possible trade), for strategy and benchmarks | Same principle as warm-up: don't credit the benchmark with months the strategy couldn't trade |
 | 2026-12-10 | Mean Reversion (next-open entry) rejected at the development gate: Sharpe 0.08 vs SPY 1.03, break-even 6.1 bps (needed ≥ 10) | Failed both gate tests; 2022–2023 not spent on it; kept as a documented failure |
+| 2026-12-10 | 5-minute bars: SIP, adjusted, regular session cut at each day's real close from Alpaca's calendar | Early-close days otherwise include after-hours trades |
+| 2026-12-10 | Opening range breakout rules approved as proposed in research/opening-range-breakout.md: 30-min range, long and short, bar-close stop, one trade per symbol per day, 50% per symbol, flat by the close | Fixed before any backtest |
+| 2026-12-10 | ORB falsification: dev gate (Sharpe > SPY, break-even ≥ 10 bps); validation (Sharpe ≥ half dev, drawdown < SPY, ≥ 100 trades) | Same structure as Mean Reversion |
+| 2026-12-10 | Engine supports short positions (intraday only for now) | Needed for long-and-short ORB |

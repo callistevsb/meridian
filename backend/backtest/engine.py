@@ -8,7 +8,16 @@ Timing (unchanged from the hand-verified Phase 1 engine):
 
 At each fill timestamp, sells execute before buys so freed cash can be reused.
 Buys are sized as target x equity (valued at the opens) in whole shares, and
-are capped by available cash: the portfolio never borrows.
+are capped by available cash: the portfolio never borrows cash.
+
+Short positions: a negative target sells short |target| x equity, sized at the
+sell fill price, in whole shares. Short-sale proceeds go to cash and the
+position is valued at minus shares x price, so equity = cash + net position
+value. Covering (a buy back to a smaller short or to flat) buys exactly the
+shares needed and is never capped by cash. A target that flips sign closes the
+old side first, then opens the new one. No borrow fee is modelled: shorts are
+only used intraday (flat by the close) for now. "invested" is the GROSS value of
+positions (longs plus absolute shorts), so exposure counts shorts.
 
 Costs: slippage in basis points makes buys fill above the reference price and
 sells below it; a flat commission per order is added. Each fill records what
@@ -55,7 +64,7 @@ FILL_COLUMNS = [
 ]  # fmt: skip
 TRADE_COLUMNS = [
     "symbol", "entry_date", "entry_price", "qty", "exit_date", "exit_price",
-    "pnl", "return_pct", "bars_held", "costs", "status",
+    "pnl", "return_pct", "bars_held", "costs", "status", "direction",
 ]  # fmt: skip
 
 
@@ -168,12 +177,31 @@ def run_backtest(
             )
             sells = [s for s in to_fill if pending[s] < current_target[s]]
             buys = [s for s in to_fill if pending[s] > current_target[s]]
+
             for s in sells:
-                keep = math.floor(pending[s] * equity_open / opens[s])
-                qty = max(0, shares[s] - keep)
-                if qty:
+                if pending[s] >= 0:  # reduce or close a long (unchanged long-only path)
+                    keep = math.floor(pending[s] * equity_open / opens[s])
+                    qty = max(0, shares[s] - keep)
+                    if qty:
+                        fill(ts, s, "sell", qty, opens[s], "signal")
+                    continue
+                if shares[s] > 0:  # flip: close the long first
+                    fill(ts, s, "sell", shares[s], opens[s], "signal")
+                qty = shares[s] - _short_shares(pending[s], equity_open, costs.sell_price(opens[s]))
+                if qty > 0:
                     fill(ts, s, "sell", qty, opens[s], "signal")
             for s in buys:
+                if shares[s] < 0:  # cover a short, fully or down to the new short size
+                    want = (
+                        _short_shares(pending[s], equity_open, costs.sell_price(opens[s]))
+                        if pending[s] < 0
+                        else 0
+                    )
+                    qty = want - shares[s]
+                    if qty > 0:
+                        fill(ts, s, "buy", qty, opens[s], "signal")
+                    if pending[s] <= 0:
+                        continue
                 px = costs.buy_price(opens[s])
                 budget = (
                     pending[s] * equity_open - shares[s] * opens[s] - costs.commission_per_order
@@ -206,13 +234,14 @@ def run_backtest(
                     pending.pop(s, None)
                     if shares[s] > 0:
                         fill(ts, s, "sell", shares[s], arr[s][r, 3], "session_end")
+                    elif shares[s] < 0:
+                        fill(ts, s, "buy", -shares[s], arr[s][r, 3], "session_end")
                     current_target[s] = 0.0
 
-        # --- 4. Record.
-        invested = sum(q * last_price[s] for s, q in shares.items() if q)
-        equity_rows.append(
-            (ts, cash, cash + invested, invested, sum(1 for q in shares.values() if q))
-        )
+        # --- 4. Record. Equity uses the net position value; "invested" is gross.
+        net = sum(q * last_price[s] for s, q in shares.items() if q)
+        gross = sum(abs(q) * last_price[s] for s, q in shares.items() if q)
+        equity_rows.append((ts, cash, cash + net, gross, sum(1 for q in shares.values() if q)))
         for s, r in today.items():
             o, h, lo, c, _ = arr[s][r]
             d = decisions.get(s)
@@ -243,6 +272,11 @@ def run_backtest(
     return Result(strategy.name, symbols, equity, signals, fills_df, trades, initial_cash, costs)
 
 
+def _short_shares(target: float, equity: float, sell_px: float) -> int:
+    """Negative share count for a short target: whole shares, sized at the sell fill price."""
+    return -math.floor(-target * equity / sell_px)
+
+
 def _round_trips(fills: pd.DataFrame, signals: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """One trade per symbol per stretch from flat back to flat.
 
@@ -255,7 +289,8 @@ def _round_trips(fills: pd.DataFrame, signals: dict[str, pd.DataFrame]) -> pd.Da
         for row in f.itertuples():
             if t is None:
                 t = {"symbol": sym, "entry_date": row.date, "buy_qty": 0, "buy_value": 0.0,
-                     "sell_qty": 0, "sell_value": 0.0, "commission": 0.0, "costs": 0.0}  # fmt: skip
+                     "sell_qty": 0, "sell_value": 0.0, "commission": 0.0, "costs": 0.0,
+                     "direction": "long" if row.side == "buy" else "short"}  # fmt: skip
             if row.side == "buy":
                 t["buy_qty"] += row.qty
                 t["buy_value"] += row.qty * row.price
@@ -270,23 +305,27 @@ def _round_trips(fills: pd.DataFrame, signals: dict[str, pd.DataFrame]) -> pd.Da
                 trades.append(_close(t, row.date, signals[sym], "closed"))
                 t = None
         if t is not None:  # still open: mark the rest to the last close
-            t["sell_value"] += held * signals[sym]["close"].iloc[-1]
-            t["sell_qty"] += held
+            last = signals[sym]["close"].iloc[-1]
+            side = "sell" if held > 0 else "buy"
+            t[f"{side}_value"] += abs(held) * last
+            t[f"{side}_qty"] += abs(held)
             trades.append(_close(t, signals[sym].index[-1], signals[sym], "open"))
     return pd.DataFrame(trades, columns=TRADE_COLUMNS)
 
 
 def _close(t: dict, exit_date, sig: pd.DataFrame, status: str) -> dict:
     pnl = t["sell_value"] - t["buy_value"] - t["commission"]
+    entry, exit_ = ("buy", "sell") if t["direction"] == "long" else ("sell", "buy")
     return {
         "symbol": t["symbol"],
         "entry_date": t["entry_date"],
-        "entry_price": t["buy_value"] / t["buy_qty"],
-        "qty": t["buy_qty"],
+        "entry_price": t[f"{entry}_value"] / t[f"{entry}_qty"],
+        "qty": t[f"{entry}_qty"],
         "exit_date": exit_date,
-        "exit_price": t["sell_value"] / t["sell_qty"],
+        "exit_price": t[f"{exit_}_value"] / t[f"{exit_}_qty"],
         "pnl": pnl,
-        "return_pct": pnl / t["buy_value"] * 100,
+        "return_pct": pnl / t[f"{entry}_value"] * 100,
+        "direction": t["direction"],
         "bars_held": sig.index.get_loc(exit_date) - sig.index.get_loc(t["entry_date"]),
         "costs": t["costs"],
         "status": status,

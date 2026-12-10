@@ -1,8 +1,8 @@
 # Opening Range Breakout (ORB), 5-minute bars
 
-Status: **Draft rules, awaiting approval.** No backtest has been run. The 5-minute
-data has been downloaded and checked for coverage only (sessions, missing bars,
-early closes); no returns, ranges or breakouts have been computed.
+Status: **Rules and criteria approved 2026-12-10**, as proposed (long and short,
+30-minute range, bar-close stop, 50% per symbol). Fixed before any backtest; the
+5-minute data had only been checked for coverage.
 
 ## Idea
 
@@ -34,7 +34,7 @@ overnight.
   report profitable 5-minute ORB results on QQQ and on "stocks in play". Their
   rules and cost assumptions differ from ours.
 
-## Rules (proposed: the starred choices need your decision)
+## Rules (approved 2026-12-10)
 
 | | |
 |---|---|
@@ -69,7 +69,7 @@ would need intrabar fill rules and would be a separate test.
 - Validation: 2022–2023, run once.
 - Holdout: 2024–now, untouched until the end.
 
-## What would prove it wrong (proposal: your call)
+## What would prove it wrong (approved 2026-12-10)
 
 Same structure as Mean Reversion, so strategies are judged alike.
 
@@ -123,15 +123,3 @@ and the validation data is not spent:
 - Runner support for 5-minute bars from `bars_5m`.
 - Hand-check: 3–5 trades in a spreadsheet, plus an independent re-implementation
   like the Mean Reversion cross-check.
-
-## Choices for you
-
-1. **Direction:** long and short (recommended: the hypothesis is symmetric, and
-   long-only in 2016–2021 mostly measures the bull market), or long only (no
-   engine change needed).
-2. **Opening range length:** 30 minutes (recommended: a round value matching the
-   intraday-momentum paper), or 5 or 15 minutes.
-3. **Stop:** bar-close beyond the opposite side of the range (recommended), or no
-   stop (hold to the close, as in the intraday-momentum paper).
-4. **Sizing:** 50% of equity per symbol, no leverage (recommended).
-5. **Falsification criteria** as above.
