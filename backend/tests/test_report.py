@@ -61,3 +61,28 @@ def test_metrics_full_list_present():
     ]:  # fmt: skip
         assert key in m
     assert m["exposure_pct"] == pytest.approx(50, abs=3)
+
+
+def test_in_market_sharpe_uses_only_days_held_at_previous_close():
+    import numpy as np
+
+    bars = random_walk(400, seed=3)
+    targets = [float((i // 5) % 2) for i in range(400)]  # in 5 bars, out 5 bars
+    res = run_backtest({"X": bars}, Scripted({"X": targets}), costs=CostModel(0))
+    m = compute_metrics(res)
+    eq = res.equity["equity"]
+    rets = eq.pct_change().dropna()
+    held_prev = (res.equity["invested"] > 0).shift(1).reindex(rets.index).astype(bool)
+    r = rets[held_prev]
+    assert m["in_market_sharpe"] == pytest.approx(r.mean() / r.std() * np.sqrt(252))
+    assert m["days_in_market_pct"] == pytest.approx(len(r) / len(rets) * 100)
+    assert 40 < m["days_in_market_pct"] < 60
+    # Out-of-market days are flat, so the full Sharpe is diluted by ~sqrt(p).
+    assert abs(m["sharpe"]) < abs(m["in_market_sharpe"])
+
+
+def test_in_market_days_when_always_invested():
+    res = run_backtest({"X": random_walk(300, seed=2)}, Scripted({"X": [1.0] * 300}))
+    m = compute_metrics(res)
+    # Invested from the first fill (bar 1); bar 1's return has no position at bar 0's close.
+    assert m["days_in_market_pct"] == pytest.approx(298 / 299 * 100)

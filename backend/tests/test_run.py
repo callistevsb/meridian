@@ -118,3 +118,43 @@ def test_intraday_run_uses_5m_bars_and_daily_benchmarks(tmp_path, monkeypatch):
     assert (equity.groupby(equity.index.date)["positions"].last() == 0).all()  # flat each night
     metrics = pd.read_csv(out / "metrics.csv", index_col=0)
     assert metrics.loc["trades", "SPY_after_costs"] == 1  # daily buy and hold, not intraday
+
+
+def test_close_entry_run_decides_at_345_and_fills_at_close(tmp_path, monkeypatch):
+    from backend.data.intraday import replace_5m, replace_sessions
+
+    rng = np.random.default_rng(6)
+    days = pd.bdate_range("2016-01-04", periods=260)
+    settings = Settings(_env_file=None, data_dir=tmp_path / "data")
+    con = connect(settings.duckdb_path)
+    m5, daily = [], []
+    for s in ["SPY", "QQQ", "IWM"]:
+        close = 100 * np.cumprod(1 + rng.normal(0.0003, 0.015, len(days)))
+        for d, c in zip(days, close, strict=True):
+            ts = pd.date_range(f"{d.date()} 15:30", periods=6, freq="5min")  # 15:30..15:55
+            px = c * (1 + rng.normal(0, 0.002, 6))
+            m5.append(pd.DataFrame({"symbol": s, "ts": ts, "open": px, "high": px,
+                                    "low": px, "close": px, "volume": 1.0}))  # fmt: skip
+            daily.append({"symbol": s, "date": d.date(), "open": c, "high": c, "low": c,
+                          "close": c, "volume": 1.0})  # fmt: skip
+    replace_5m(con, pd.concat(m5))
+    replace_symbols(con, pd.DataFrame(daily))
+    replace_sessions(con, pd.DataFrame({"date": days.date, "open": days + pd.Timedelta("9h30min"),
+                                        "close": days + pd.Timedelta("16h")}))  # fmt: skip
+    con.close()
+    monkeypatch.setattr(run_mod, "get_settings", lambda: settings)
+    monkeypatch.setattr(run_mod, "PROJECT_ROOT", tmp_path)
+    end = str(days[-1].date())
+    argv = ["run", "--strategy", "mean_reversion_close", "--symbols", "SPY", "QQQ", "IWM",
+            "--end", end]  # fmt: skip
+    monkeypatch.setattr(sys, "argv", argv)
+    assert run_mod.main() == 0
+
+    out = tmp_path / f"research/results/mean_reversion_close_SPY-QQQ-IWM_2016-01-01_{end}"
+    equity = pd.read_csv(out / "equity.csv", index_col=0, parse_dates=True)
+    assert equity.index[0] == days[199] + pd.Timedelta("15:45:00")  # day 200's decision bar
+    fills = pd.read_csv(out / "fills.csv", parse_dates=["date"])
+    assert len(fills) > 0
+    assert (fills["date"].dt.strftime("%H:%M") == "16:00").all()  # every fill at the close
+    metrics = pd.read_csv(out / "metrics.csv", index_col=0)
+    assert {"in_market_sharpe", "days_in_market_pct"} <= set(metrics.index)

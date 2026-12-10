@@ -4,6 +4,7 @@
     python -m backend.backtest.run --symbols SPY QQQ --start 2022-01-01 --end 2023-12-31
     python -m backend.backtest.run --strategy mean_reversion        # 14 ETFs, 2016-2021
     python -m backend.backtest.run --strategy opening_range_breakout   # SPY+QQQ, 5-min bars
+    python -m backend.backtest.run --strategy mean_reversion_close  # 3:45 signal, MOC fill
 
 Defaults to the development period (CLAUDE.md: develop on 2016-2021).
 
@@ -17,7 +18,10 @@ benchmarks. Multi-symbol runs add an equal-weight buy-and-hold benchmark of the
 same symbols, bought once and never rebalanced. Intraday strategies (5-minute
 bars from table bars_5m) are flattened at each session's last bar and need no
 warm-up; their benchmarks are still buy and hold on DAILY bars, so they include
-overnight returns, as a real investor's would. Every run
+overnight returns, as a real investor's would. Close-entry strategies get two
+bars per day built from daily and 5-minute data (decision at 3:45 pm on the
+latest price, fill at the official close) and are sized at the decision price.
+Every run
 reports the strategy before costs (zero slippage and commission) and after
 costs, against buy-and-hold SPY under the same costs. Output goes to
 research/results/<strategy>_<symbols>_<start>_<end>/:
@@ -54,6 +58,10 @@ from backend.data.bars import connect, load_bars  # noqa: E402
 from backend.data.intraday import load_5m, load_sessions  # noqa: E402
 from backend.strategies.base import Strategy  # noqa: E402
 from backend.strategies.mean_reversion import UNIVERSE, MeanReversion  # noqa: E402
+from backend.strategies.mean_reversion_close import (  # noqa: E402
+    MeanReversionClose,
+    close_entry_bars,
+)
 from backend.strategies.opening_range_breakout import OpeningRangeBreakout  # noqa: E402
 from backend.strategies.trend_rider import BuyAndHold, TrendRider  # noqa: E402
 
@@ -68,9 +76,15 @@ STRATEGIES: dict[str, Callable[[int], Strategy]] = {
     "buy_and_hold": lambda n: BuyAndHold(weight=1 / n),
     "mean_reversion": lambda n: MeanReversion(),
     "opening_range_breakout": lambda n: OpeningRangeBreakout(weight=1 / n),
+    "mean_reversion_close": lambda n: MeanReversionClose(),
 }
-DEFAULT_SYMBOLS = {"mean_reversion": UNIVERSE, "opening_range_breakout": ["SPY", "QQQ"]}
+DEFAULT_SYMBOLS = {
+    "mean_reversion": UNIVERSE,
+    "mean_reversion_close": UNIVERSE,
+    "opening_range_breakout": ["SPY", "QQQ"],
+}
 INTRADAY = {"opening_range_breakout"}  # run on 5-minute bars, flat by each close
+CLOSE_ENTRY = {"mean_reversion_close"}  # decide at 3:45 pm, fill at the official close
 UNIVERSE_TAGS = {tuple(UNIVERSE): "etf14"}
 
 
@@ -148,10 +162,24 @@ def main() -> int:
 
     con = connect(get_settings().duckdb_path)
     intraday = args.strategy in INTRADAY
+    close_entry = args.strategy in CLOSE_ENTRY
     load_from = args.start if args.cold_start else args.start - timedelta(days=args.warmup_days)
     if intraday:  # the opening range resets daily: no warm-up needed
         bars = {s: load_5m(con, s, args.start, args.end) for s in args.symbols}
         daily = {s: load_bars(con, s, args.start, args.end) for s in args.symbols}
+    elif close_entry:
+        closes = load_sessions(con)
+        history = {s: load_bars(con, s, load_from, args.end) for s in args.symbols}
+        m5 = {s: load_5m(con, s, load_from, args.end) for s in args.symbols}
+        no_5m = [s for s, df in m5.items() if df.empty]
+        if no_5m:
+            print(
+                f"No 5-minute bars for {no_5m}. Run: "
+                f"python -m backend.scripts.download_intraday {' '.join(no_5m)}"
+            )
+            return 1
+        bars = {s: close_entry_bars(history[s], m5[s], closes) for s in args.symbols}
+        daily = {s: df[df.index >= pd.Timestamp(args.start)] for s, df in history.items()}
     else:
         bars = {s: load_bars(con, s, load_from, args.end) for s in args.symbols}
         daily = bars
@@ -166,11 +194,13 @@ def main() -> int:
 
     in_period = [df.index[df.index >= pd.Timestamp(args.start)] for df in bars.values()]
     trade_from = min(ix[0] for ix in in_period if len(ix))
-    warmup_bars = max(int((df.index < trade_from).sum()) for df in bars.values())
+    days_source = history if close_entry else bars  # count trading days, not bars
+    warmup_bars = max(int((df.index < trade_from).sum()) for df in days_source.values())
 
     n = len(args.symbols)
     if intraday:
         closes = load_sessions(con)
+    if intraday or close_entry:
 
         def make() -> Strategy:
             s = STRATEGIES[args.strategy](n)
@@ -183,8 +213,12 @@ def main() -> int:
     if not args.cold_start and warmup_bars < need - 1:
         # Not enough history before --start: measure from the first bar where the
         # strategy could trade (its `need`-th bar), for strategy and benchmarks alike.
-        timeline = sorted(set().union(*(df.index for df in bars.values())))
+        timeline = sorted(set().union(*(df.index for df in days_source.values())))
         first_tradable = timeline[need - 1]
+        if close_entry:  # the first bar of that day: its 3:45 decision bar
+            day = pd.Timestamp(first_tradable).normalize()
+            all_ts = sorted(set().union(*(df.index for df in bars.values())))
+            first_tradable = next(ts for ts in all_ts if ts >= day)
         trade_from = max(trade_from, first_tradable)
     make_bench = lambda: BuyAndHold()  # noqa: E731
     costs = CostModel(args.slippage_bps, args.commission)
@@ -192,6 +226,8 @@ def main() -> int:
     bench_kw = {"initial_cash": args.cash, "trade_from": trade_from.normalize()}
     if intraday:
         kw["flatten_at_session_end"] = True
+    if close_entry:
+        kw["size_at_decision"] = True
 
     gross, net = gross_and_net(bars, make, costs, **kw)
     bench_gross, bench_net = gross_and_net(bench_bars, make_bench, costs, **bench_kw)

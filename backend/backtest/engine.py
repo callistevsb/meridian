@@ -33,6 +33,15 @@ placed and nothing is recorded. Trading and measurement start at `trade_from`,
 with the full initial cash. Without it, a strategy needing 50 bars would sit
 flat for the first 50 bars of every test period.
 
+Sizing option `size_at_decision`: by default a fill is sized from the equity
+and price at the fill (the next open), which is what a next-open order can do.
+With this option, the share count is fixed when the order is decided, from the
+equity and the symbol's price at that bar's close: buy shares = floor((target x
+equity - current value - commission) / price incl. slippage), sell down to
+floor(target x equity / price). This is how a market-on-close order works (the
+quantity is sent before the closing price is known). Buys are still capped by
+the cash available at the fill price. Long positions only.
+
 Run time is linear in the number of bars: strategies update incrementally.
 """
 
@@ -92,6 +101,7 @@ def run_backtest(
     flatten_at_session_end: bool = False,
     symbol: str = "SYM",
     trade_from: pd.Timestamp | None = None,
+    size_at_decision: bool = False,
 ) -> Result:
     """`bars`: {symbol: DataFrame indexed by timestamp with open/high/low/close/volume}.
     A single DataFrame is accepted for one symbol (named by `symbol`)."""
@@ -127,6 +137,7 @@ def run_backtest(
     shares = dict.fromkeys(symbols, 0)
     current_target = dict.fromkeys(symbols, 0.0)
     pending: dict[str, float] = {}
+    decided_at: dict[str, tuple[float, float]] = {}  # symbol -> (equity, price) at decision
     last_price = dict.fromkeys(symbols, math.nan)
     fills: list[dict] = []
     equity_rows: list[tuple] = []
@@ -180,7 +191,8 @@ def run_backtest(
 
             for s in sells:
                 if pending[s] >= 0:  # reduce or close a long (unchanged long-only path)
-                    keep = math.floor(pending[s] * equity_open / opens[s])
+                    eq_ref, px_ref = decided_at.get(s, (equity_open, opens[s]))
+                    keep = math.floor(pending[s] * eq_ref / px_ref)
                     qty = max(0, shares[s] - keep)
                     if qty:
                         fill(ts, s, "sell", qty, opens[s], "signal")
@@ -202,16 +214,15 @@ def run_backtest(
                         fill(ts, s, "buy", qty, opens[s], "signal")
                     if pending[s] <= 0:
                         continue
-                px = costs.buy_price(opens[s])
-                budget = (
-                    pending[s] * equity_open - shares[s] * opens[s] - costs.commission_per_order
-                )
-                affordable = (cash - costs.commission_per_order) / px
-                qty = max(0, math.floor(min(budget / px, affordable)))
+                eq_ref, px_ref = decided_at.get(s, (equity_open, opens[s]))
+                budget = pending[s] * eq_ref - shares[s] * px_ref - costs.commission_per_order
+                affordable = (cash - costs.commission_per_order) / costs.buy_price(opens[s])
+                qty = max(0, math.floor(min(budget / costs.buy_price(px_ref), affordable)))
                 if qty:
                     fill(ts, s, "buy", qty, opens[s], "signal")
             for s in to_fill:
                 current_target[s] = pending.pop(s)
+                decided_at.pop(s, None)
 
         # --- 2. Decide at this bar's close, with only this timestamp's bars.
         for s, r in today.items():
@@ -226,12 +237,17 @@ def run_backtest(
                 continue
             if d.target != current_target[s] and today[s] < last_row[s]:
                 pending[s] = d.target
+                if size_at_decision:
+                    if d.target < 0:
+                        raise ValueError("size_at_decision supports long positions only")
+                    decided_at[s] = (view.equity, last_price[s])
 
         # --- 3. Intraday: flatten anything still held at the session's last bar.
         if flatten_at_session_end:
             for s, r in today.items():
                 if session_end[s][r]:
                     pending.pop(s, None)
+                    decided_at.pop(s, None)
                     if shares[s] > 0:
                         fill(ts, s, "sell", shares[s], arr[s][r, 3], "session_end")
                     elif shares[s] < 0:

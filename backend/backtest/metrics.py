@@ -46,6 +46,10 @@ def compute_metrics(result: Result) -> dict[str, float]:
     std = rets.std()
     downside = math.sqrt(float((np.minimum(rets, 0) ** 2).mean())) if len(rets) else 0.0
     mdd, mdd_len = max_drawdown(eq)
+    # In-market days: a position was held at the previous day's close.
+    held_prev = result.equity["invested"].groupby(result.equity.index.normalize()).last() > 0
+    in_mkt = rets[held_prev.shift(1).reindex(rets.index).fillna(False).astype(bool)]
+    in_std = in_mkt.std() if len(in_mkt) > 1 else 0.0
 
     trades = result.trades
     closed = trades[trades["status"] == "closed"]
@@ -67,6 +71,10 @@ def compute_metrics(result: Result) -> dict[str, float]:
         "cagr_pct": cagr,
         "volatility_pct": float(std * np.sqrt(TRADING_DAYS)) * 100,
         "sharpe": float(rets.mean() / std * np.sqrt(TRADING_DAYS)) if std > 0 else 0.0,
+        "in_market_sharpe": (
+            float(in_mkt.mean() / in_std * np.sqrt(TRADING_DAYS)) if in_std > 0 else 0.0
+        ),
+        "days_in_market_pct": len(in_mkt) / len(rets) * 100 if len(rets) else math.nan,
         "sortino": float(rets.mean() / downside * np.sqrt(TRADING_DAYS)) if downside > 0 else 0.0,
         "max_drawdown_pct": mdd * 100,
         "max_drawdown_days": mdd_len,
