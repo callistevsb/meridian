@@ -1,8 +1,8 @@
 # Mean Reversion, close entry (RSI 2)
 
-Status: **Approved 2026-12-10, before any run:** the rules (including sizing at
-the 3:45 price) and all six criteria. Criterion 1 was revised from the next-open
-note before any run (see below).
+Status: **Rejected at the development gate (2026-12-10).** Rules and all six
+criteria were approved before any run. On 2016–2021 it failed both gate tests, so
+the 2022–2023 validation data is still unseen for Mean Reversion. Results below.
 
 > **Designed after seeing results.** This is a variant of
 > [Mean Reversion (next-open entry)](mean-reversion.md), which was rejected at the
@@ -158,7 +158,7 @@ idle days are capital another strategy could use.
 
 **It's not a free pass.** The next-open version would still fail by a wide
 margin: about 0.08 / √0.54 ≈ 0.11 (an estimate from its published numbers, not a
-new test). Two safeguards stay: criterion 2 (costs) is unchanged, and
+new test; the measured value, reported below, is 0.20). Two safeguards stay: criterion 2 (costs) is unchanged, and
 criterion 5 stops a rule that trades rarely from passing on a few lucky days.
 Criteria 3 and 4 are unchanged: criterion 3 compares the full-period Sharpe in
 development and validation, so like is compared with like.
@@ -230,3 +230,111 @@ the price of having designed this after looking.
 5. Development backtest 2016–2021 with all benchmarks, the cost sweep and year by
    year. Apply the gate.
 6. Only if it passes: the 2022–2023 validation, once.
+
+## Development results (2016–2021), run 2026-12-10
+
+`uv run python -m backend.backtest.run --strategy mean_reversion_close`. Measured
+from 2016-10-17 (day 200) to 2021-12-31, for the strategy and all benchmarks.
+Before costs = 0; after costs = 5 bps slippage per side. Every one of the
+14 ETFs had a 3:45 price on every day of the period.
+
+**Independent check:** `research/checks/mean_reversion_close_crosscheck.py` takes
+the 3:45 prices from its own SQL query and re-implements the rules with its own
+indicators and portfolio loop. It reproduces all 399 trades (symbol, dates, share
+counts) and the final equity to the cent.
+
+### Verdict: fails the development gate
+
+| Gate test | Required | Result | Pass? |
+|---|---|---|---|
+| 1. In-market Sharpe (after costs) above buy-and-hold SPY's Sharpe | > 1.03 | **0.04** | No |
+| 2. Break-even slippage | ≥ 10 bps per side | **3.5 bps** | No |
+
+| Metric | Close entry, before costs | Close entry, after costs | Next-open, after costs | Buy & hold SPY | Equal-weight 14 ETFs |
+|---|---|---|---|---|---|
+| Final equity | $105,655 | $97,568 | $101,777 | $242,216 | $226,365 |
+| CAGR | 1.1% | −0.5% | 0.3% | 18.5% | 17.0% |
+| Volatility | 9.4% | 9.4% | 8.9% | 18.0% | 18.4% |
+| Sharpe (full period) | 0.16 | 0.00 | 0.08 | 1.03 | 0.95 |
+| **In-market Sharpe** | 0.21 | **0.04** | 0.20 | 1.04 | 0.95 |
+| Days in the market | 57% | 57% | 55% | 100% | 100% |
+| Max drawdown (days under water) | −19.7% (1,003) | −22.2% (1,003) | −20.0% (1,003) | −33.8% (139) | −35.2% (139) |
+| Trades | 399 | 399 | 395 | 1 | 14 |
+| Win rate | 68.2% | 66.4% | 64.8% | | |
+| Avg win / avg loss | $258 / −$508 | $233 / −$479 | $236 / −$421 | | |
+| Avg invested | 30% | 30% | 29% | 100% | 100% |
+| Costs paid | $0 | $7,952 | $7,765 | $50 | $50 |
+
+| Year | Close entry | SPY | Equal weight |
+|---|---|---|---|
+| 2016 (from Oct 17) | +3.5% | +4.9% | +5.2% |
+| 2017 | +5.0% | +21.7% | +19.9% |
+| 2018 | −10.2% | −5.0% | −5.7% |
+| 2019 | +3.0% | +31.1% | +28.9% |
+| 2020 | −8.9% | +18.4% | +15.9% |
+| 2021 | +6.6% | +28.6% | +27.4% |
+
+Cost sweep (total return): +5.7% at 0 bps, +2.4% at 2, −2.4% at 5, −9.9% at 10,
+−23.1% at 20 bps per side.
+
+![Development equity curve](img/mean-reversion-close-etf14-2016-2021.png)
+
+### What happened (diagnostics on the development data, not new tests)
+
+- **The timing change worked as designed, but the effect is small.** On the
+  320 signals both versions took (same ETF, same signal day), close entry earned
+  **+14.7 bps** per trade before costs against +11.4 bps for next-open: +3.3 bps,
+  with a standard error of 5.6 bps. Buying at the close captured +4.8 bps of
+  overnight gap, and selling at the close gave back +1.6 bps that next-open exits
+  used to collect. The last 15 minutes added little either way: +1.7 bps on
+  entry days and +0.4 bps on exit days.
+- **The trades that differ decided the result, and that's noise.** Close entry
+  took 79 trades the next-open version didn't (−14.9 bps on average); next-open
+  took 75 that close entry didn't (+24.3 bps). They differ because a 3:45 price
+  can give a different signal than the close, and because one different trade
+  changes which slots are free later. The gap of −39 bps has a standard error of
+  42 bps (t ≈ −0.9): luck of the draw, not a property of either timing.
+- **Average gross edge: +8.9 bps per trade**, against 10 bps of costs per round
+  trip at our assumption. That is the whole story of both versions: a real but
+  tiny bounce, smaller than the cost of trading it.
+- **Same failure shape as before.** RSI exits made +69 bps on average (78% win
+  rate); the 35 time-stop exits (32 for next-open) lost about 4% each. The worst
+  trades are the start of real sell-offs: XLU from 2020-03-10 (−22%), XLY and QQQ
+  from 2020-02-21 (−12%, −10%), XLE from 2018-01-30 (−10%).
+
+### My expectation vs the result
+
+- I expected break-even near 10 bps; it came in at **3.5 bps**. The diagnostics
+  in the next-open note measured the overnight gap on all signals and assumed it
+  would be added to the edge. On shared trades it mostly was (+3.3 bps), but the
+  change of trade set cost more than that, by chance.
+- I expected criterion 1 to fail: it did, by a wide margin (0.04 vs 1.03).
+
+### What this means for the project
+
+- Mean Reversion with close entry is rejected and will not trade on paper. As
+  set in advance, no further Mean Reversion variants are tested on 2016–2021.
+- Across both timings the conclusion is the same: in these 14 ETFs in 2016–2021,
+  the RSI(2) bounce was worth roughly 9–15 bps per trade before costs, which a
+  retail trader paying ~10 bps per round trip cannot keep.
+- The 2022–2023 data is still unseen for Mean Reversion, but no version has
+  earned the right to use it.
+- Built along the way and kept: indicator `peek`, decision-price sizing in the
+  engine, in-market Sharpe in every metrics report, and a close-entry runner
+  mode that a future end-of-day strategy can reuse.
+
+## Interview explanation: who is on the other side, and what the timing test showed
+
+The idea is unchanged: the buyer is paid for providing liquidity to forced
+sellers, and the payment is the bounce once the selling stops. The next-open
+version suggested that the buyers at the close, market makers and closing-auction
+traders, were collecting about a third of that bounce overnight. So this version
+joined them in the closing auction, using the 3:45 price to decide in time for
+the 3:50 order cutoff.
+
+It did collect the overnight part: about 3 bps more per trade on the same
+signals. But the whole bounce was only worth about 10–15 bps per trade, and
+trading it costs about 10. **Moving the entry to the close changed who we stood
+next to, not how much there was to share.** In liquid ETFs, the professionals on
+the other side price these dips efficiently enough that what's left is about the
+size of a retail trader's costs.
