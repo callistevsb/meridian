@@ -31,7 +31,7 @@ I make the decisions; Claude Code writes the code and explains it. The goal is t
 - **Paper trading only.** The app connects to Alpaca's paper endpoint. No code path to a live account.
 - **Keys stay in `.env`**, which is in `.gitignore`. Never print, log or commit keys. Ship a `.env.example` with empty values.
 - **Every order passes the risk manager** (max position size, max daily loss, max gross exposure). A kill switch in the UI flattens all positions and stops all strategies.
-- **No strategy goes live on paper** until it passes the promotion rules in *Strategy research rules*.
+- **No strategy goes live on paper** until it passes the promotion rules in *Strategy research rules*, **except as a forward test**: labelled "experimental, not validated" everywhere it appears (UI, logs, trade store, summaries, write-ups), at most 20% of equity, and its results never count as a pass or toward the 4-week paper step of the promotion path.
 
 ## Tech stack and architecture
 
@@ -114,6 +114,7 @@ The build runs in five phases over about 16 weeks part-time; a phase starts only
     - Gate: at least one strategy passes the out-of-sample rule.
 3. **Phase 3 · Paper bot (weeks 7–9):** strategy engine, risk manager, order router and kill switch running on a schedule; trade log in SQLite and a daily summary of fills and P&L.
     - Gate: two weeks running with no unhandled errors.
+    - Started 2026-12-10 in forward-test mode, before the Phase 2 gate was passed (see Decisions log).
 4. **Phase 4 · Terminal UI (weeks 10–13):** prototype rebuilt in React on the real backend (chart, watchlist, strategies, positions, ticket); live updates over WebSocket.
     - Gate: every number on screen comes from the backend.
 5. **Phase 5 · AI and polish (weeks 14–16):** news ingest + Claude sentiment, News Pulse tested as a signal before it trades; Backtest lab page, README with screenshots, first public write-up.
@@ -204,3 +205,12 @@ meridian/
 | 2026-12-10 | Mean Reversion close-entry: rules approved, share counts sized at the 3:45 pm price; extra validation criterion kept (break-even ≥ 10 bps in 2022–2023 too) | A market-on-close order needs a quantity before the close is known; extra hurdle because the design came after seeing the data |
 | 2026-12-10 | Mean Reversion close-entry criterion 1 = in-market Sharpe (days holding a position) above SPY's full-period Sharpe | With 0% risk-free rate, position size doesn't change Sharpe but days out of the market cut it by ~√(time in market); the old test penalised an on/off strategy for idle days |
 | 2026-12-10 | Mean Reversion close-entry rejected at the development gate: in-market Sharpe 0.04 (needed > 1.03), break-even 3.5 bps (needed ≥ 10) | Failed both gate tests; timing gained +3.3 bps per shared trade (within noise); no more Mean Reversion variants on 2016–2021; 2022–2023 still unseen |
+| 2026-12-10 | Phase 3 started in forward-test mode before the Phase 2 gate is passed | Build and debug the live machinery on paper while research continues; the Phase 2 gate stays open |
+| 2026-12-10 | Forward-test exception to the promotion rule: labelled "experimental, not validated" everywhere, ≤ 20% of equity, never counts as a pass or toward the 4-week paper step | Paper money; keeps live results separate from validated evidence |
+| 2026-12-10 | First forward test: close-entry Mean Reversion, sleeve fixed at 20% of account equity on the start day, own ledger; positions 20% of the sleeve (≈ 4% of the account), at most 5 | Small, measurable on its own equity curve |
+| 2026-12-10 | Risk limits for every order (bot and manual): one position ≤ 25% of equity, gross exposure ≤ 100% (no margin), long only, symbols on an allowlist (watchlist + 14 ETFs) | Simple hard limits that are easy to verify |
+| 2026-12-10 | Daily loss limit: account equity 3% below the previous close blocks new opening orders for the rest of the day; closing orders allowed, nothing auto-sold | Stops adding risk on a bad day without forcing sales at the worst moment |
+| 2026-12-10 | Kill switch cancels all open orders, closes all positions (manual included), disables the strategy until re-armed by hand | One button that always leaves the account flat and quiet |
+| 2026-12-10 | Manual ticket refuses symbols the strategy currently holds | Alpaca nets positions per symbol; keeps the bot's ledger correct |
+| 2026-12-10 | Bot runs on my Mac as a separate process, kept awake with caffeinate; a missed run is logged, not made up; 3 dry-run sessions before sending orders | Cheapest start; dry run checks live decisions before any order |
+| 2026-12-10 | Dashboard shows the bot's next run in Madrid time, and every trade as chart markers (bot and manual styled differently) plus a trade list under the strategy card | I check the bot from Madrid; see what was traded where |
