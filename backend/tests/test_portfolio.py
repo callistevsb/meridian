@@ -99,3 +99,41 @@ def test_run_time_is_linear_in_bars():
     t_big = time.perf_counter() - t0
     assert t_big < 60
     assert t_big < t_small * 25  # 10x the bars: ~10x the time, far from the 100x of O(n^2)
+
+
+# ---------- warm-up before the evaluation start ----------
+
+
+def test_warmup_feeds_strategy_but_trades_only_from_trade_from():
+    bars = random_walk(400, seed=7)
+    start = bars.index[250]
+    full = run_backtest({"X": bars}, TrendRider())
+    warm = run_backtest({"X": bars}, TrendRider(), trade_from=start)
+
+    # Nothing recorded or traded before the start; full cash at the start.
+    assert warm.equity.index[0] == start
+    assert (pd.DatetimeIndex(warm.fills["date"]) > start).all()
+    assert warm.equity["cash"].iloc[0] == 100_000
+    # Indicators are the same as in an uninterrupted run (they saw the same history).
+    cols = ["ema20", "ema50", "target"]
+    pd.testing.assert_frame_equal(warm.signals["X"][cols], full.signals["X"][cols].loc[start:])
+
+
+def test_warmup_enters_at_second_bar_open_if_already_long():
+    up = make_bars(np.linspace(100, 200, 120))
+    start = up.index[100]  # EMA20 > EMA50 long before the start
+    res = run_backtest({"X": up}, TrendRider(), 10_000, CostModel(0), trade_from=start)
+    assert res.fills.iloc[0]["date"] == up.index[101]  # decided at the start's close
+
+
+def test_cold_start_would_sit_out_the_first_50_bars():
+    up = make_bars(np.linspace(100, 200, 120))
+    cold = run_backtest({"X": up.iloc[100:]}, TrendRider(), 10_000, CostModel(0))
+    assert cold.fills.empty  # only 20 bars: never warms up
+
+
+def test_trade_from_after_data_raises():
+    with pytest.raises(ValueError):
+        run_backtest(
+            {"X": make_bars([100] * 5)}, TrendRider(), trade_from=pd.Timestamp("2030-01-01")
+        )

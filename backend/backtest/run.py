@@ -3,7 +3,12 @@
     python -m backend.backtest.run                                  # Trend Rider, SPY, 2016-2021
     python -m backend.backtest.run --symbols SPY QQQ --start 2022-01-01 --end 2023-12-31
 
-Defaults to the development period (CLAUDE.md: develop on 2016-2021). Every run
+Defaults to the development period (CLAUDE.md: develop on 2016-2021).
+
+Indicators warm up on up to a year of bars before --start (as they would have
+history live); trading and all results start at --start. Where no earlier data
+exists (2016 is where Alpaca's history begins) the run is a cold start.
+--cold-start forces a cold start, for comparison. Every run
 reports the strategy before costs (zero slippage and commission) and after
 costs, against buy-and-hold SPY under the same costs. Output goes to
 research/results/<strategy>_<symbols>_<start>_<end>/:
@@ -18,7 +23,7 @@ research/results/<strategy>_<symbols>_<start>_<end>/:
 
 import argparse
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import matplotlib
@@ -86,10 +91,15 @@ def main() -> int:
     p.add_argument("--cash", type=float, default=100_000)
     p.add_argument("--slippage-bps", type=float, default=5.0)
     p.add_argument("--commission", type=float, default=0.0)
+    p.add_argument("--warmup-days", type=int, default=365, help="calendar days of warm-up data")
+    p.add_argument(
+        "--cold-start", action="store_true", help="no warm-up (indicators start at --start)"
+    )
     args = p.parse_args()
 
     con = connect(get_settings().duckdb_path)
-    bars = {s: load_bars(con, s, args.start, args.end) for s in args.symbols}
+    load_from = args.start if args.cold_start else args.start - timedelta(days=args.warmup_days)
+    bars = {s: load_bars(con, s, load_from, args.end) for s in args.symbols}
     bench_bars = {BENCHMARK: load_bars(con, BENCHMARK, args.start, args.end)}
     missing = [s for s, df in {**bars, **bench_bars}.items() if df.empty]
     if missing:
@@ -99,11 +109,15 @@ def main() -> int:
         )
         return 1
 
+    in_period = [df.index[df.index >= pd.Timestamp(args.start)] for df in bars.values()]
+    trade_from = min(ix[0] for ix in in_period if len(ix))
+    warmup_bars = max(int((df.index < trade_from).sum()) for df in bars.values())
+
     n = len(args.symbols)
     make = lambda: STRATEGIES[args.strategy](n)  # noqa: E731
     make_bench = lambda: BuyAndHold()  # noqa: E731
     costs = CostModel(args.slippage_bps, args.commission)
-    kw = {"initial_cash": args.cash}
+    kw = {"initial_cash": args.cash, "trade_from": trade_from}
 
     gross, net = gross_and_net(bars, make, costs, **kw)
     bench_gross, bench_net = gross_and_net(bench_bars, make_bench, costs, **kw)
@@ -119,7 +133,9 @@ def main() -> int:
     breakeven = breakeven_bps(bars, make, commission=args.commission, high=BREAKEVEN_CAP, **kw)
 
     tag = "-".join(args.symbols)
-    out = PROJECT_ROOT / "research" / "results" / f"{args.strategy}_{tag}_{args.start}_{args.end}"
+    suffix = "_cold" if args.cold_start else ""
+    name = f"{args.strategy}_{tag}_{args.start}_{args.end}{suffix}"
+    out = PROJECT_ROOT / "research" / "results" / name
     out.mkdir(parents=True, exist_ok=True)
     metrics.to_csv(out / "metrics.csv", float_format="%.4f")
     yearly_table(net).to_csv(out / "yearly.csv", float_format="%.4f")
@@ -133,6 +149,10 @@ def main() -> int:
 
     first, last = net.equity.index[0].date(), net.equity.index[-1].date()
     print(f"{args.strategy} on {tag}, {first} to {last}")
+    if warmup_bars:
+        print(f"Indicators warmed up on {warmup_bars} bars before {trade_from.date()}")
+    else:
+        print("Cold start: indicators begin at the first bar (no earlier data)")
     print(
         f"After costs = {args.slippage_bps} bps slippage per side + ${args.commission} per order\n"
     )

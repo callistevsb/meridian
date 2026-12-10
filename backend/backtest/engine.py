@@ -18,6 +18,12 @@ Intraday option `flatten_at_session_end`: on each symbol's last bar of a
 trading day, any position is sold at that bar's close (minus slippage) and any
 order waiting for the next open is dropped, so nothing is held overnight.
 
+Warm-up option `trade_from`: bars before this timestamp are fed to the strategy
+(so indicators start with real history, as they would live) but no orders are
+placed and nothing is recorded. Trading and measurement start at `trade_from`,
+with the full initial cash. Without it, a strategy needing 50 bars would sit
+flat for the first 50 bars of every test period.
+
 Run time is linear in the number of bars: strategies update incrementally.
 """
 
@@ -76,6 +82,7 @@ def run_backtest(
     costs: CostModel | None = None,
     flatten_at_session_end: bool = False,
     symbol: str = "SYM",
+    trade_from: pd.Timestamp | None = None,
 ) -> Result:
     """`bars`: {symbol: DataFrame indexed by timestamp with open/high/low/close/volume}.
     A single DataFrame is accepted for one symbol (named by `symbol`)."""
@@ -136,9 +143,21 @@ def run_backtest(
             }  # fmt: skip
         )
 
+    trade_from = pd.Timestamp(trade_from) if trade_from is not None else None
+    if trade_from is not None and timeline[-1] < trade_from:
+        raise ValueError(f"No bars on or after trade_from={trade_from.date()}")
+
     for i in range(n):
         ts = timeline[i]
         today = {s: pos[s][i] for s in symbols if pos[s][i] >= 0}
+
+        # --- 0. Warm-up: the strategy sees the bar, the portfolio does nothing.
+        if trade_from is not None and ts < trade_from:
+            for s, r in today.items():
+                last_price[s] = arr[s][r, 3]
+            view = PortfolioView(cash=cash, equity=cash, shares=dict(shares))
+            strategy.on_bar(ts, {s: Bar(*arr[s][r]) for s, r in today.items()}, view)
+            continue
 
         # --- 1. Fill orders decided at the previous close, at this bar's open.
         to_fill = [s for s in pending if s in today]
@@ -213,7 +232,12 @@ def run_backtest(
     equity = pd.DataFrame(
         equity_rows, columns=["date", "cash", "equity", "invested", "positions"]
     ).set_index("date")
-    signals = {s: pd.DataFrame(rows).set_index("date") for s, rows in signal_rows.items()}
+    signals = {
+        s: pd.DataFrame(rows).set_index("date")
+        if rows
+        else pd.DataFrame(index=pd.DatetimeIndex([], name="date"))
+        for s, rows in signal_rows.items()
+    }
     fills_df = pd.DataFrame(fills, columns=FILL_COLUMNS)
     trades = _round_trips(fills_df, signals)
     return Result(strategy.name, symbols, equity, signals, fills_df, trades, initial_cash, costs)
