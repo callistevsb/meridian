@@ -1,6 +1,6 @@
 # Trend following across asset classes
 
-Status: **Rules and criteria approved 2026-12-10, before any data download or run.** Equal weight, idle money in cash at 0%, gate against the equal-weight benchmark.
+Status: **Rejected at the development gate (2026-12-10).** It failed criteria 1 and 2, so the 2022–2023 validation data was not spent. Rules and criteria were approved before any data was downloaded or run: equal weight, idle money in cash at 0%, gate against the equal-weight benchmark.
 
 This is a new idea, not a variant of an earlier one. It shares the word "trend"
 with Trend Rider v0 (rejected), but the hypothesis is different: Trend Rider
@@ -152,7 +152,93 @@ say so before the run.
 - **DBC's structure.** Commodity ETFs hold futures and lose or gain from rolling
   them. That cost is already in DBC's price, so the backtest includes it.
 
-## Plan once approved
+## Development results (2016–2021)
+
+Measured from the first possible decision, **31 Jan 2017** (first fills 1 Feb 2017),
+to 31 Dec 2021, for the strategy and all benchmarks. $100k start, 5 bps per side.
+Reproduced exactly by an independent script
+(`research/checks/trend_following_crosscheck.py`): 27 closed trades and 5 open in
+both, final equity $118,943.84 in both.
+
+![Equity curve](img/trend-following-assets8-2016-2021.png)
+
+| After costs | Trend following | Same 8 ETFs, equal weight, monthly | 60/40 SPY/IEF | SPY |
+|---|---|---|---|---|
+| Final equity | $118,944 | $157,269 | $179,078 | $226,102 |
+| CAGR | 3.6% | 9.7% | 12.6% | 18.1% |
+| Volatility | 6.9% | 9.8% | 10.2% | 18.5% |
+| Sharpe | **0.55** | 0.99 | 1.21 | 0.99 |
+| Sortino | 0.71 | 1.32 | 1.67 | 1.36 |
+| Max drawdown | **−15.1%** | −20.7% | −18.9% | −33.8% |
+| Drawdown length (days) | 815 | 301 | 141 | 139 |
+| Average invested | 65% | 100% | 100% | 100% |
+| Turnover per year | 1.6× | 0.5× | 0.4× | 0.1× |
+
+Closed trades: 27, win rate 37%, average win $1,454 vs average loss −$915 (ratio
+1.6). Before costs, the final equity was $119,530.
+
+**Year by year (after costs):**
+
+| Year | Trend following | Equal weight | SPY |
+|---|---|---|---|
+| 2017 | +9.2% | +12.0% | +19.1% |
+| 2018 | −7.7% | −6.2% | −5.0% |
+| 2019 | +8.4% | +19.4% | +31.1% |
+| 2020 | −0.5% | +11.6% | +18.4% |
+| 2021 | +9.4% | +12.3% | +28.6% |
+
+**Cost sweep:** Sharpe 0.56 at 0 bps, 0.55 at 5, 0.54 at 10, 0.51 at 20. It stays
+profitable above 200 bps per side. Costs are not the problem.
+
+## Verdict against the locked criteria
+
+| Criterion | Needed | Result | |
+|---|---|---|---|
+| 1. Sharpe vs equal-weight benchmark | ≥ 0.99 | 0.55 | **Fail** |
+| 2. Max drawdown vs benchmark | ≤ 2/3 × 20.7% = 13.8% | 15.1% | **Fail** |
+| 3. Break-even slippage | ≥ 10 bps | > 200 bps | Pass |
+
+**Rejected.** Validation (2022–2023) is not run, so that data is still unseen for
+any multi-asset strategy. No variants are proposed on 2016–2021: changing the
+lookback, sizing or rebalance date after seeing these results would be fitting
+to seen data.
+
+## What happened (diagnostics)
+
+- **The prediction was half right.** I expected criterion 2 to fail (it did) but
+  criterion 1 to pass (it failed badly). The filter didn't just lag the benchmark;
+  it lost about 6 points of CAGR a year and gained only 5.6 points of drawdown.
+- **2020 was the textbook whipsaw.** At the end of February, SPY, EFA and VNQ still
+  had a positive 12-month return (EEM did not and was sold), so on 2 March the rebalance **bought more** EFA,
+  SPY and VNQ after the first leg of the fall. At the end of March the 12-month
+  returns had turned negative, so it sold SPY, EFA and VNQ at the 1 April open,
+  near the bottom. It bought SPY back on 1 May, after a large part of the
+  rebound. The year: −0.5% vs +11.6% for the same ETFs held.
+- **The drawdown was long, not deep.** The peak was 26 Jan 2018 and the trough
+  18 Mar 2020; it recovered only on 26 Apr 2021, 815 trading days in all. The
+  2018–2019 markets kept turning (stocks in late 2018, gold and bonds in 2017–18),
+  and each turn cost a small loss: 63% of round trips lost money.
+- **Holding a third in cash hurt.** On average 35% of the portfolio sat in cash at
+  0%. In a period with no long bear market, that only lowered returns.
+- **The honest reading:** a 12-month monthly trend filter pays off in long, slow
+  bear markets (2000–02, 2008, 2022). 2017–2021 had none: one five-week crash and
+  several quick corrections. That's exactly the environment where trend following
+  is known to lose. Five years with no slow bear market can't show its value, so
+  this result rejects it **for this test**, not as an idea in general. The rules
+  said in advance that this would be a rejection, and it is.
+
+## How I'd explain it in an interview
+
+"I tested a classic cross-asset trend filter on eight ETFs with literature-standard
+rules fixed in advance, against the same ETFs held without the filter. It cut the
+drawdown a little (−15% vs −21%) but halved the Sharpe, mainly because of
+whipsaws: in March 2020 it sold near the bottom and bought back a month later. An
+independent script reproduced every trade. It failed the gate I set before running
+it, so I didn't spend the validation data on it or tune it, even though I know
+2022 would probably have flattered it."
+
+## Plan once approved (done)
+
 
 1. Download daily bars for the 7 ETFs not stored yet (SPY is).
 2. Implement `backend/strategies/trend_following.py`. Tests on hand-built series
