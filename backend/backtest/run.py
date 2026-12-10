@@ -63,6 +63,7 @@ from backend.strategies.mean_reversion_close import (  # noqa: E402
     close_entry_bars,
 )
 from backend.strategies.opening_range_breakout import OpeningRangeBreakout  # noqa: E402
+from backend.strategies.trend_following import ASSETS, TrendFollowing, month_ends  # noqa: E402
 from backend.strategies.trend_rider import BuyAndHold, TrendRider  # noqa: E402
 
 DEV_START, DEV_END = date(2016, 1, 1), date(2021, 12, 31)
@@ -77,15 +78,17 @@ STRATEGIES: dict[str, Callable[[int], Strategy]] = {
     "mean_reversion": lambda n: MeanReversion(),
     "opening_range_breakout": lambda n: OpeningRangeBreakout(weight=1 / n),
     "mean_reversion_close": lambda n: MeanReversionClose(),
+    "trend_following": lambda n: TrendFollowing(weight=1 / n),
 }
 DEFAULT_SYMBOLS = {
     "mean_reversion": UNIVERSE,
     "mean_reversion_close": UNIVERSE,
     "opening_range_breakout": ["SPY", "QQQ"],
+    "trend_following": ASSETS,
 }
 INTRADAY = {"opening_range_breakout"}  # run on 5-minute bars, flat by each close
 CLOSE_ENTRY = {"mean_reversion_close"}  # decide at 3:45 pm, fill at the official close
-UNIVERSE_TAGS = {tuple(UNIVERSE): "etf14"}
+UNIVERSE_TAGS = {tuple(UNIVERSE): "etf14", tuple(ASSETS): "assets8"}
 
 
 def spread_labels(values: list[float], min_gap: float) -> list[float]:
@@ -105,6 +108,7 @@ def plot_equity(
     label: str,
     path: Path,
     equal: Result | None = None,
+    equal_label: str | None = None,
 ) -> None:
     fig, ax = plt.subplots(figsize=(10, 5), dpi=150)
     series = [
@@ -114,7 +118,8 @@ def plot_equity(
     ]
     if equal is not None:
         n = len(equal.symbols)
-        series.append((equal, EQUAL_COLOR, "-", f"Equal-weight buy and hold ({n}), after costs"))
+        name = equal_label or f"Equal-weight buy and hold ({n})"
+        series.append((equal, EQUAL_COLOR, "-", f"{name}, after costs"))
     ends = []
     for res, color, style, name in series:
         eq = daily_equity(res)
@@ -200,7 +205,14 @@ def main() -> int:
     n = len(args.symbols)
     if intraday:
         closes = load_sessions(con)
-    if intraday or close_entry:
+    if args.strategy == "trend_following":
+        ends = month_ends(load_sessions(con).keys())
+
+        def make() -> Strategy:
+            s = STRATEGIES[args.strategy](n)
+            s.month_ends = ends
+            return s
+    elif intraday or close_entry:
 
         def make() -> Strategy:
             s = STRATEGIES[args.strategy](n)
@@ -215,6 +227,10 @@ def main() -> int:
         # strategy could trade (its `need`-th bar), for strategy and benchmarks alike.
         timeline = sorted(set().union(*(df.index for df in days_source.values())))
         first_tradable = timeline[need - 1]
+        if getattr(make(), "monthly", False):  # first decision: the next month end
+            ends_sorted = sorted(make().month_ends)
+            first_end = next(d for d in ends_sorted if d >= pd.Timestamp(first_tradable).date())
+            first_tradable = pd.Timestamp(first_end)
         if close_entry:  # the first bar of that day: its 3:45 decision bar
             day = pd.Timestamp(first_tradable).normalize()
             all_ts = sorted(set().union(*(df.index for df in bars.values())))
@@ -243,6 +259,25 @@ def main() -> int:
         equal_gross, equal_net = gross_and_net(daily, make_equal, costs, **bench_kw)
         columns["equal_weight_before_costs"] = compute_metrics(equal_gross)
         columns["equal_weight_after_costs"] = compute_metrics(equal_net)
+    if args.strategy == "trend_following":
+        # Same ETFs without the filter (the gate's benchmark), and 60/40 SPY/IEF;
+        # both rebalanced at the same month ends, under the same costs.
+        def monthly(**kw2):
+            def mk():
+                s = TrendFollowing(use_filter=False, **kw2)
+                s.month_ends = make().month_ends
+                return s
+
+            return mk
+
+        ew_g, ew_n = gross_and_net(bars, monthly(weight=1 / n), costs, **kw)
+        columns["equal_weight_monthly_before_costs"] = compute_metrics(ew_g)
+        columns["equal_weight_monthly_after_costs"] = compute_metrics(ew_n)
+        sixty = {s: bars[s] for s in ("SPY", "IEF")}
+        sf_g, sf_n = gross_and_net(sixty, monthly(weights={"SPY": 0.6, "IEF": 0.4}), costs, **kw)
+        columns["sixty_forty_before_costs"] = compute_metrics(sf_g)
+        columns["sixty_forty_after_costs"] = compute_metrics(sf_n)
+        equal_net = ew_n
     metrics = pd.DataFrame(columns)
     yearly = yearly_table(net)
     yearly[f"{BENCHMARK}_return_pct"] = yearly_table(bench_net)["return_pct"]
@@ -265,7 +300,13 @@ def main() -> int:
     for s, df in net.signals.items():
         df.to_csv(out / f"bars_with_signals_{s}.csv", float_format="%.4f")
     label = args.strategy.replace("_", " ").title()
-    plot_equity(gross, net, bench_net, label, out / "equity.png", equal=equal_net)
+    eq_label = (
+        f"Same {n} ETFs, equal weight, rebalanced monthly"
+        if args.strategy == "trend_following"
+        else None
+    )
+    plot_equity(gross, net, bench_net, label, out / "equity.png", equal=equal_net,
+                equal_label=eq_label)  # fmt: skip
 
     first, last = net.equity.index[0].date(), net.equity.index[-1].date()
     print(f"{args.strategy} on {tag}, {first} to {last}")

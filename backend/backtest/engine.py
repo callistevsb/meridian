@@ -42,6 +42,11 @@ floor(target x equity / price). This is how a market-on-close order works (the
 quantity is sent before the closing price is known). Buys are still capped by
 the cash available at the fill price. Long positions only.
 
+Rebalancing: a Decision with rebalance=True is traded back to its target at
+the next open even if the target is unchanged (e.g. reset every holding to 1/8
+each month). It is sold down if its value at the open is above target x equity,
+bought up otherwise (capped by cash). Long positions only.
+
 Run time is linear in the number of bars: strategies update incrementally.
 """
 
@@ -138,6 +143,7 @@ def run_backtest(
     current_target = dict.fromkeys(symbols, 0.0)
     pending: dict[str, float] = {}
     decided_at: dict[str, tuple[float, float]] = {}  # symbol -> (equity, price) at decision
+    rebalance: set[str] = set()  # pending orders that reset an unchanged target
     last_price = dict.fromkeys(symbols, math.nan)
     fills: list[dict] = []
     equity_rows: list[tuple] = []
@@ -186,8 +192,11 @@ def run_backtest(
             equity_open = cash + sum(
                 q * opens.get(s, last_price[s]) for s, q in shares.items() if q
             )
-            sells = [s for s in to_fill if pending[s] < current_target[s]]
-            buys = [s for s in to_fill if pending[s] > current_target[s]]
+            # Rebalance of an unchanged target: sell if the holding is above target, else buy.
+            same = {s for s in to_fill if s in rebalance and pending[s] == current_target[s]}
+            above = {s for s in same if shares[s] * opens[s] > pending[s] * equity_open}
+            sells = [s for s in to_fill if pending[s] < current_target[s] or s in above]
+            buys = [s for s in to_fill if pending[s] > current_target[s] or s in same - above]
 
             for s in sells:
                 if pending[s] >= 0:  # reduce or close a long (unchanged long-only path)
@@ -223,6 +232,7 @@ def run_backtest(
             for s in to_fill:
                 current_target[s] = pending.pop(s)
                 decided_at.pop(s, None)
+                rebalance.discard(s)
 
         # --- 2. Decide at this bar's close, with only this timestamp's bars.
         for s, r in today.items():
@@ -235,8 +245,15 @@ def run_backtest(
         for s, d in decisions.items():
             if s not in today:
                 continue
-            if d.target != current_target[s] and today[s] < last_row[s]:
+            rebal = d.rebalance and d.target > 0
+            if (d.target != current_target[s] or rebal) and today[s] < last_row[s]:
+                if rebal and d.target < 0:
+                    raise ValueError("rebalancing supports long positions only")
                 pending[s] = d.target
+                if rebal:
+                    rebalance.add(s)
+                else:
+                    rebalance.discard(s)
                 if size_at_decision:
                     if d.target < 0:
                         raise ValueError("size_at_decision supports long positions only")
@@ -248,6 +265,7 @@ def run_backtest(
                 if session_end[s][r]:
                     pending.pop(s, None)
                     decided_at.pop(s, None)
+                    rebalance.discard(s)
                     if shares[s] > 0:
                         fill(ts, s, "sell", shares[s], arr[s][r, 3], "session_end")
                     elif shares[s] < 0:
