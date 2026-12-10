@@ -20,3 +20,18 @@ export const tone = (x: number | null | undefined) =>
 
 export const nyTime = (d: Date) =>
   d.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour12: false });
+
+// The user follows the bot from Madrid: show times there, with New York alongside.
+export const madrid = (iso: string | null | undefined, withDay = true) =>
+  iso
+    ? new Date(iso).toLocaleString("en-GB", {
+        timeZone: "Europe/Madrid",
+        ...(withDay ? { weekday: "short", day: "numeric", month: "short" } : {}),
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+    : "—";
+
+export const newYork = (iso: string | null | undefined) =>
+  iso ? new Date(iso).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";

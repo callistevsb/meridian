@@ -1,8 +1,9 @@
-import type { Account, Clock, IndexRow } from "../lib/api";
+import type { Account, Clock, IndexRow, StrategyCard } from "../lib/api";
 import { money, nyTime, pct, signedMoney, tone } from "../lib/format";
 import type { LivePrice, StreamStatus } from "../lib/hooks";
 import { useNow } from "../lib/hooks";
 import { shownQuote } from "../lib/quotes";
+import { BotChip, KillSwitch } from "./Trading";
 import { LivePrice as Live } from "./ui";
 
 type Props = {
@@ -13,6 +14,9 @@ type Props = {
   prices: Record<string, LivePrice>;
   status: StreamStatus | null;
   connected: boolean;
+  card: StrategyCard | null;
+  killed: boolean;
+  onKill: () => void;
 };
 
 function feedLabel(name: string, secs: number | null | undefined) {
@@ -21,7 +25,7 @@ function feedLabel(name: string, secs: number | null | undefined) {
   return `${name}: quiet ${Math.round(secs / 60)} min`;
 }
 
-export function TopBar({ account, accountError, indices, clock, prices, status, connected }: Props) {
+export function TopBar({ account, accountError, indices, clock, prices, status, connected, card, killed, onKill }: Props) {
   const now = useNow();
   const crypto = status?.feeds.crypto.seconds_since_last;
   const stocks = status?.feeds.stocks.seconds_since_last;
@@ -69,6 +73,7 @@ export function TopBar({ account, accountError, indices, clock, prices, status, 
       </div>
 
       <div className="ml-auto flex items-center gap-5">
+        <BotChip card={card} />
         <div className="text-right text-[11px] leading-tight text-slate-400">
           <div className="flex items-center justify-end gap-1.5" title={`${feedLabel("Stocks", stocks)} · ${feedLabel("Crypto", crypto)}`}>
             <span className={`h-2 w-2 rounded-full ${live ? "bg-up" : connected ? "bg-amber-400" : "bg-down"}`} />
@@ -88,13 +93,7 @@ export function TopBar({ account, accountError, indices, clock, prices, status, 
             {account ? signedMoney(account.day_pl) : "…"}
           </div>
         </div>
-        <button
-          disabled
-          title="The kill switch flattens positions and stops strategies. It is wired up in Phase 3 with the risk manager; Dashboard v0 cannot send orders."
-          className="cursor-not-allowed rounded-lg border border-down/40 px-3 py-2 text-[12px] font-semibold text-down/60"
-        >
-          Kill switch · Phase 3
-        </button>
+        <KillSwitch killed={killed} onDone={onKill} />
       </div>
     </header>
   );

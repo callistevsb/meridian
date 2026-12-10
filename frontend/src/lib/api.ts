@@ -76,3 +76,79 @@ export async function getJSON<T>(path: string): Promise<T> {
   }
   return r.json() as Promise<T>;
 }
+
+// ---------------- Phase 3: trading (paper) ----------------
+
+export type Trade = {
+  id: string;
+  time: string; // fill time, ISO UTC
+  symbol: string;
+  side: "buy" | "sell";
+  qty: number;
+  price: number;
+  source: string; // "manual" or "bot:mean_reversion_close"
+  action: "entry" | "exit";
+  direction: "long" | "short";
+  experimental: boolean;
+  label: string;
+};
+
+export type StrategyCard = {
+  name: string;
+  title: string;
+  experimental: boolean;
+  badge: string;
+  note: string;
+  enabled: boolean;
+  mode: "dry_run" | "live";
+  dry_runs_done: number;
+  dry_runs_required: number;
+  killed: boolean;
+  bot_running: boolean;
+  next_run: string | null;
+  last_run: { at: string; session: string; dry_run: boolean } | null;
+  sleeve: {
+    start_equity: number;
+    start_date: string | null;
+    fixed: boolean;
+    equity: number;
+    cash: number;
+    pnl: number;
+    pnl_pct: number | null;
+    positions: { symbol: string; qty: number; price: number | null; value: number }[];
+  };
+  last_decisions: { symbol: string; action: string; price: number; rsi2: number | null; sma200: number | null; dry_run: boolean }[];
+};
+
+export type RiskInfo = {
+  max_position_pct: number;
+  max_gross_pct: number;
+  daily_loss_pct: number;
+  long_only: boolean;
+  allowlist: string[];
+  killed: boolean;
+  daily_loss_hit: boolean;
+  bot_symbols: string[];
+};
+
+export type OrderResult = { ok: boolean; client_order_id: string; status: string; reason: string };
+
+// Writes carry X-Meridian: 1; the backend refuses POSTs without it (cross-site guard).
+export async function postJSON<T>(path: string, body: unknown): Promise<T> {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Meridian": "1" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    let detail = `${r.status}`;
+    try {
+      const j = await r.json();
+      detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail ?? j);
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(detail);
+  }
+  return r.json() as Promise<T>;
+}

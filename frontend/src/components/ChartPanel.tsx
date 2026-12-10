@@ -6,17 +6,23 @@ import {
   LineSeries,
   TickMarkType,
   createChart,
+  createSeriesMarkers,
+  type ISeriesMarkersPluginApi,
+  type SeriesMarker,
+  type Time,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
 import { useEffect, useRef, useState } from "react";
-import type { BarsPayload, WatchRow } from "../lib/api";
+import type { BarsPayload, Trade, WatchRow } from "../lib/api";
 import { getJSON } from "../lib/api";
 import { applyTick, PERIOD_SECONDS, updateEma, type Candle, type Point } from "../lib/candles";
-import { pct, price as fmtPrice, tone } from "../lib/format";
+import { madrid, newYork, pct, price as fmtPrice, tone } from "../lib/format";
 import type { LivePrice } from "../lib/hooks";
 import { shownQuote } from "../lib/quotes";
+import { BOT_COLOR, MANUAL_COLOR, describe, isBot, markersFor } from "../lib/trades";
+import { ExperimentalBadge } from "./Trading";
 import { LivePrice as Live, Panel } from "./ui";
 
 const TIMEFRAMES = ["1m", "5m", "15m", "1H", "4H", "1D"] as const;
@@ -62,7 +68,7 @@ function timeFormatting(daily: boolean) {
 }
 const volBar = (c: Candle) => ({ time: ts(c.time), value: c.volume, color: c.close >= c.open ? "rgba(94,224,160,0.35)" : "rgba(240,101,122,0.35)" });
 
-export function ChartPanel({ row, live }: { row: WatchRow | undefined; live: LivePrice | undefined }) {
+export function ChartPanel({ symbol, row, live, trades }: { symbol: string; row: WatchRow | undefined; live: LivePrice | undefined; trades: Trade[] | null }) {
   const [timeframe, setTimeframe] = useState<(typeof TIMEFRAMES)[number]>("1D");
   const [showEma, setShowEma] = useState(true);
   const [showVol, setShowVol] = useState(true);
@@ -71,11 +77,14 @@ export function ChartPanel({ row, live }: { row: WatchRow | undefined; live: Liv
   const [candles, setCandles] = useState<Candle[]>([]);
   const [ema20, setEma20] = useState<Point[]>([]);
   const [ema50, setEma50] = useState<Point[]>([]);
+  const [showTrades, setShowTrades] = useState(true);
+  const [hover, setHover] = useState<{ x: number; y: number; trades: Trade[] } | null>(null);
+  const markerApi = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const byBar = useRef<Map<number, Trade[]>>(new Map());
 
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const series = useRef<Series | null>(null);
-  const symbol = row?.symbol;
 
   // Create the chart once.
   useEffect(() => {
@@ -101,7 +110,15 @@ export function ChartPanel({ row, live }: { row: WatchRow | undefined; live: Liv
     const e50 = c.addSeries(LineSeries, { ...line, color: "#f2b84b" });
     chart.current = c;
     series.current = { candles: candlesSeries, volume, ema20: e20, ema50: e50 };
+    markerApi.current = createSeriesMarkers(candlesSeries, []);
+    // Hover: show every trade on the bar under the crosshair.
+    c.subscribeCrosshairMove((param) => {
+      const list = param.time != null ? byBar.current.get(param.time as number) : undefined;
+      if (!list || !param.point) return setHover(null);
+      setHover({ x: param.point.x, y: param.point.y, trades: list });
+    });
     return () => {
+      markerApi.current = null;
       c.remove();
       chart.current = null;
       series.current = null;
@@ -161,8 +178,18 @@ export function ChartPanel({ row, live }: { row: WatchRow | undefined; live: Liv
     series.current?.volume.applyOptions({ visible: showVol });
   }, [showVol]);
 
-  const q = row ? shownQuote(row, live) : null;
+  // Trade markers: recomputed when trades, bars or the toggle change.
+  const barKey = payload ? `${payload.symbol}|${payload.timeframe}|${payload.bars.length}` : "";
+  useEffect(() => {
+    if (!markerApi.current) return;
+    const mine = (trades ?? []).filter((t) => t.symbol === symbol);
+    const { markers, byBar: map } = markersFor(showTrades && payload?.symbol === symbol ? mine : [], payload?.bars.map((b) => b.time) ?? []);
+    byBar.current = map;
+    markerApi.current.setMarkers(markers.map((m) => ({ ...m, time: ts(m.time) })) as SeriesMarker<Time>[]);
+  }, [trades, barKey, showTrades, symbol]);
+
   const last = candles[candles.length - 1];
+  const q = row ? shownQuote(row, live) : last ? { price: last.close, change: null, live: false, kind: "snapshot" as const } : null;
   const e20 = ema20[ema20.length - 1]?.value;
   const e50 = ema50[ema50.length - 1]?.value;
   const trendUp = e20 != null && e50 != null ? e20 > e50 : null;
@@ -171,9 +198,9 @@ export function ChartPanel({ row, live }: { row: WatchRow | undefined; live: Liv
     <Panel className="min-h-[560px]">
       <div className="flex flex-wrap items-end justify-between gap-3 px-4 pt-4">
         <div>
-          <div className="text-[12px] text-slate-400">{row?.name ?? "…"}</div>
+          <div className="text-[12px] text-slate-400">{row?.name ?? (symbol ? "Bot universe ETF" : "…")}</div>
           <div className="flex items-baseline gap-3">
-            <span className="text-[28px] font-bold tracking-tight">{symbol ?? "—"}</span>
+            <span className="text-[28px] font-bold tracking-tight">{symbol}</span>
             <Live value={q?.price} className={`text-[28px] font-semibold ${tone(q?.change)}`} />
             <span className={`num rounded-md px-2 py-0.5 text-[13px] ${q && (q.change ?? 0) >= 0 ? "bg-up/15 text-up" : "bg-down/15 text-down"}`}>{pct(q?.change)}</span>
             {q?.kind === "mid" && <span className="text-[11px] text-slate-500" title="Crypto trades are sparse on Alpaca's feed; between trades the price is the bid/ask midpoint">mid price</span>}
@@ -197,13 +224,28 @@ export function ChartPanel({ row, live }: { row: WatchRow | undefined; live: Liv
         </div>
         <div className="flex gap-2 text-[12px]">
           <Toggle on={showEma} onClick={() => setShowEma((v) => !v)} dot="#5b9cf6">EMA 20/50</Toggle>
-          <Toggle on={false} disabled title="Strategy BUY/SELL markers arrive with the strategy engine (Phase 3)" dot="#5ee0a0">Signals</Toggle>
+          <Toggle on={showTrades} onClick={() => setShowTrades((v) => !v)} title="Trade markers: violet MR = the bot (experimental), sky You = your manual trades. Hover a marker's bar for details." dot={BOT_COLOR}>Trades</Toggle>
           <Toggle on={showVol} onClick={() => setShowVol((v) => !v)} dot="#cbd5e1">Volume</Toggle>
         </div>
       </div>
 
       <div className="relative mx-2 mt-2 h-[380px]">
         <div ref={box} className="absolute inset-0" />
+        {hover && (
+          <div className="pointer-events-none absolute z-10 w-72 rounded-lg border border-line bg-[#0f1420]/95 p-2.5 text-[11px] shadow-xl" style={{ left: Math.min(hover.x + 14, (box.current?.clientWidth ?? 600) - 300), top: Math.max(4, hover.y - 20) }}>
+            {hover.trades.map((t) => (
+              <div key={`${t.id}-${t.action}`} className="border-b border-line py-1 last:border-0">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-100">
+                  <span className="h-2 w-2 rounded-full" style={{ background: isBot(t) ? BOT_COLOR : MANUAL_COLOR }} />
+                  {isBot(t) ? "Mean Reversion bot" : "Manual"}
+                  {isBot(t) && <ExperimentalBadge small />}
+                </div>
+                <div className="num text-slate-200">{describe(t)}</div>
+                <div className="num text-slate-400">{madrid(t.time)} Madrid · {newYork(t.time)} ET</div>
+              </div>
+            ))}
+          </div>
+        )}
         {error && <div className="absolute inset-0 grid place-items-center text-[13px] text-down">Couldn't load bars: {error}</div>}
       </div>
       {payload && <div className="px-4 text-[10px] text-slate-500">{FEED_NOTE[payload.feed]}</div>}
@@ -234,7 +276,6 @@ function Toggle({ on, onClick, disabled, title, dot, children }: { on: boolean; 
     >
       <span className="h-2 w-2 rounded-full" style={{ background: disabled ? "#475569" : dot, opacity: on || disabled ? 1 : 0.4 }} />
       {children}
-      {disabled && <span className="text-[9px] uppercase tracking-wide">· Phase 3</span>}
     </button>
   );
 }

@@ -1,8 +1,7 @@
 import { useState } from "react";
-import type { Account, Order, Position, WatchRow } from "../lib/api";
-import { money, pct, price as fmtPrice, signedMoney, tone } from "../lib/format";
+import type { Account, Order, Position, RiskInfo } from "../lib/api";
+import { pct, price as fmtPrice, signedMoney, tone } from "../lib/format";
 import type { LivePrice } from "../lib/hooks";
-import { shownQuote } from "../lib/quotes";
 import { Meter, Panel, Placeholder } from "./ui";
 
 // Live price for a position: the stream if it has one, else Alpaca's last value.
@@ -19,13 +18,15 @@ function livePnl(p: Position, prices: Record<string, LivePrice>) {
 
 // ---------------- Risk ----------------
 
-export function RiskPanel({ account, positions, prices }: { account: Account | null; positions: Position[] | null; prices: Record<string, LivePrice> }) {
+export function RiskPanel({ account, positions, prices, risk }: { account: Account | null; positions: Position[] | null; prices: Record<string, LivePrice>; risk: RiskInfo | null }) {
   const equity = account?.equity ?? 0;
+  const drop = account && account.last_equity ? Math.max(0, (1 - account.equity / account.last_equity) * 100) : 0;
+  const lossUsed = risk ? Math.min(100, (drop / risk.daily_loss_pct) * 100) : 0;
   const values = (positions ?? []).map((p) => Math.abs(lastPrice(p, prices) * p.qty));
   const gross = equity ? (values.reduce((a, b) => a + b, 0) / equity) * 100 : 0;
   const largest = equity && values.length ? (Math.max(...values) / equity) * 100 : 0;
   return (
-    <Panel title="Risk" right="from live positions">
+    <Panel title="Risk" right="risk manager">
       <div className="flex flex-col gap-3 px-4 pb-4 text-[12px]">
         <Row label="Gross exposure" value={`${gross.toFixed(1)}%`} hint="Sum of |position value| / equity">
           <Meter value={gross} color="#5b9cf6" />
@@ -33,14 +34,13 @@ export function RiskPanel({ account, positions, prices }: { account: Account | n
         <Row label="Largest position" value={`${largest.toFixed(1)}%`} hint="Largest |position value| / equity">
           <Meter value={largest} color="#a78bfa" />
         </Row>
-        <Row label="Daily loss limit used" value="not set" hint="Risk limits are set with the risk manager in Phase 3">
-          <div className="flex items-center justify-between">
-            <Meter value={0} color="#f2b84b" />
-          </div>
-          <div className="mt-1">
-            <Placeholder phase="3" />
-          </div>
+        <Row label="Daily loss limit used" value={risk ? `${lossUsed.toFixed(0)}% of −${risk.daily_loss_pct}%` : "…"} hint="Equity drop since the previous close, as a share of the daily loss limit. At 100% new buys are blocked for the day.">
+          <Meter value={lossUsed} color={risk?.daily_loss_hit ? "#f0657a" : "#f2b84b"} />
         </Row>
+        <div className="text-[11px] text-slate-400" title="Checked on the server for every order, from the bot or the ticket">
+          Limits: position ≤ {risk?.max_position_pct ?? "…"}% · gross ≤ {risk?.max_gross_pct ?? "…"}% · long only
+          {risk?.killed && <span className="ml-1 font-semibold text-down">· KILLED</span>}
+        </div>
       </div>
     </Panel>
   );
@@ -58,53 +58,9 @@ function Row({ label, value, hint, children }: { label: string; value: string; h
   );
 }
 
-// ---------------- Strategies (placeholder) ----------------
-
-const STRATEGIES = [
-  { name: "Trend Rider", desc: "EMA 20/50 crossover · slow baseline", status: "Backtested (2016–2021); validation next" },
-  { name: "Mean Reversion", desc: "RSI(2) under 10 above the 200-day average, 14 ETFs", status: "Research note next" },
-  { name: "Opening Range Breakout", desc: "Intraday on 5-min bars, SPY and QQQ", status: "Planned" },
-];
-
-export function StrategyCards() {
-  return (
-    <div>
-      <div className="flex items-center justify-between px-1 pb-2">
-        <h2 className="text-[13px] font-semibold">Strategies</h2>
-        <Placeholder phase="3" />
-      </div>
-      <div className="grid gap-3 md:grid-cols-3">
-        {STRATEGIES.map((s) => (
-          <div key={s.name} className="panel p-4 opacity-80">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-[13px] font-semibold">{s.name}</div>
-                <div className="mt-0.5 text-[11px] text-slate-400">{s.desc}</div>
-              </div>
-              <span className="mt-0.5 h-5 w-9 shrink-0 cursor-not-allowed rounded-full bg-white/10 p-0.5" title="Strategies run on paper from Phase 3">
-                <span className="block h-4 w-4 rounded-full bg-slate-500" />
-              </span>
-            </div>
-            <div className="mt-5 grid grid-cols-2 gap-y-2 text-[11px] text-slate-500">
-              <span>Live P&amp;L <span className="num block text-slate-400">—</span></span>
-              <span>Sharpe <span className="num block text-slate-400">—</span></span>
-              <span>Win rate <span className="num block text-slate-400">—</span></span>
-              <span>Max DD <span className="num block text-slate-400">—</span></span>
-            </div>
-            <div className="mt-3 flex items-center gap-1.5 text-[11px] text-slate-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
-              Not running · {s.status}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 // ---------------- Positions and orders ----------------
 
-export function PositionsOrders({ positions, orders, prices, error }: { positions: Position[] | null; orders: Order[] | null; prices: Record<string, LivePrice>; error: string | null }) {
+export function PositionsOrders({ positions, orders, prices, error, botSymbols }: { positions: Position[] | null; orders: Order[] | null; prices: Record<string, LivePrice>; error: string | null; botSymbols: string[] }) {
   const [tab, setTab] = useState<"positions" | "orders">("positions");
   const rows = positions ?? [];
   const unrealized = rows.reduce((a, p) => a + livePnl(p, prices).pnl, 0);
@@ -144,7 +100,7 @@ export function PositionsOrders({ positions, orders, prices, error }: { position
                     <td className="num text-right">{fmtPrice(p.avg_entry_price)}</td>
                     <td className="num text-right">{fmtPrice(last)}</td>
                     <td className={`num text-right ${tone(pnl)}`}>{signedMoney(pnl)} <span className="text-[11px]">{pct(pnlPct)}</span></td>
-                    <td className="text-right text-slate-500" title="Positions get a strategy tag once strategies trade (Phase 3)">Manual</td>
+                    <td className="text-right">{botSymbols.includes(p.symbol) ? <span className="text-violet-300" title="Held by the Mean Reversion bot: forward test, experimental, not validated">MR · experimental</span> : <span className="text-slate-500">Manual</span>}</td>
                   </tr>
                 );
               })}
@@ -193,56 +149,7 @@ function SidePill({ side, label }: { side: string; label?: string }) {
   return <span className={`rounded px-1.5 py-0.5 text-[11px] capitalize ${long ? "bg-up/15 text-up" : "bg-down/15 text-down"}`}>{label ?? side}</span>;
 }
 
-// ---------------- Order ticket (disabled) ----------------
-
-export function OrderTicket({ row, live, account }: { row: WatchRow | undefined; live: LivePrice | undefined; account: Account | null }) {
-  const [side, setSide] = useState<"buy" | "sell">("buy");
-  const [qty, setQty] = useState(10);
-  const q = row ? shownQuote(row, live) : null;
-  return (
-    <Panel title="Order ticket" right={row?.symbol}>
-      <div className="flex flex-col gap-3 px-4 pb-4">
-        <div className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-white/[0.02] p-1 text-[13px] font-semibold">
-          <button onClick={() => setSide("buy")} className={`rounded-md py-2 ${side === "buy" ? "bg-up text-slate-900" : "text-slate-400"}`}>Buy</button>
-          <button onClick={() => setSide("sell")} className={`rounded-md py-2 ${side === "sell" ? "bg-down text-slate-900" : "text-slate-400"}`}>Sell</button>
-        </div>
-        <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-400">
-          <label className="flex flex-col gap-1">
-            Type
-            <select disabled className="rounded-lg border border-line bg-white/[0.03] px-3 py-2 text-[14px] text-slate-300">
-              <option>Market</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            Quantity
-            <input type="number" min={0} value={qty} onChange={(e) => setQty(Math.max(0, Number(e.target.value)))} className="num rounded-lg border border-line bg-white/[0.03] px-3 py-2 text-[14px] text-slate-100" />
-          </label>
-        </div>
-        <dl className="num grid grid-cols-2 gap-y-1.5 rounded-lg border border-line bg-white/[0.02] p-3 text-[12px]">
-          <dt className="font-sans text-slate-400">Est. price</dt><dd className="text-right">{fmtPrice(q?.price)}</dd>
-          <dt className="font-sans text-slate-400">Est. value</dt><dd className="text-right">{q ? money(q.price * qty) : "—"}</dd>
-          <dt className="font-sans text-slate-400">Buying power</dt><dd className="text-right">{money(account?.buying_power)}</dd>
-          <dt className="font-sans text-slate-400">Risk at stop</dt><dd className="text-right text-slate-500">set in Phase 3</dd>
-        </dl>
-        <button disabled title="Every order must pass the risk manager, which arrives in Phase 3. Dashboard v0 is read-only." className="cursor-not-allowed rounded-lg border border-dashed border-slate-500/50 py-3 text-[13px] font-semibold text-slate-400">
-          Orders open in Phase 3 (risk manager)
-        </button>
-      </div>
-    </Panel>
-  );
-}
-
-// ---------------- Signals and news (placeholders) ----------------
-
-export function SignalsPanel() {
-  return (
-    <Panel title="Signals" right={<Placeholder phase="3" />}>
-      <div className="px-4 pb-5 text-[12px] leading-relaxed text-slate-400">
-        Signals from active strategies appear here once the strategy engine runs on paper. No strategy is running yet.
-      </div>
-    </Panel>
-  );
-}
+// ---------------- News (placeholder) ----------------
 
 export function NewsPanel() {
   return (
