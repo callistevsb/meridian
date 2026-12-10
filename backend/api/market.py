@@ -15,7 +15,9 @@ EMA 20/50 come from the same incremental indicator code the strategies use.
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from datetime import time as dtime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from alpaca.data.enums import Adjustment, DataFeed
@@ -28,7 +30,7 @@ from alpaca.data.requests import (
 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 
 from backend.api.watchlist import NAMES, is_crypto
-from backend.strategies.indicators import EMA
+from backend.strategies.indicators import EMA, RSI
 
 # timeframe -> (amount, unit, how far back to fetch)
 TIMEFRAMES: dict[str, tuple[int, TimeFrameUnit, timedelta]] = {
@@ -55,6 +57,26 @@ class TTLCache:
         value = fn()
         self.store[key] = (self.clock(), value)
         return value
+
+
+NY = ZoneInfo("America/New_York")
+
+
+def reference_close(snap, crypto: bool) -> float | None:
+    """The close that the change % is measured against.
+
+    Stocks: the most recent regular-session close BEFORE the last trade. After
+    16:00 ET (after-hours) or before the next open (pre-market) that's the
+    latest daily bar's close; during the session it's the previous day's close.
+    Crypto trades 24/7: change since the previous UTC day's close.
+    """
+    daily, prev = snap.daily_bar, snap.previous_daily_bar
+    if not crypto and daily is not None and snap.latest_trade is not None:
+        session_day = pd.Timestamp(daily.timestamp).tz_convert(NY).date()
+        session_close = pd.Timestamp(datetime.combine(session_day, dtime(16, 0)), tz=NY)
+        if pd.Timestamp(snap.latest_trade.timestamp) >= session_close:
+            return float(daily.close)
+    return float(prev.close) if prev is not None else None
 
 
 def _split(symbols: list[str]) -> tuple[list[str], list[str]]:
@@ -95,7 +117,7 @@ class MarketData:
             if snap is None or snap.latest_trade is None:
                 continue
             price = float(snap.latest_trade.price)
-            prev = snap.previous_daily_bar.close if snap.previous_daily_bar else None
+            prev = reference_close(snap, is_crypto(s))
             rows.append(
                 {
                     "symbol": s,
@@ -188,10 +210,13 @@ class MarketData:
 
 
 def build_chart_payload(df: pd.DataFrame, symbol: str, timeframe: str, feed: str) -> dict:
-    """Candles + EMA 20/50. EMAs are computed over everything fetched (warm-up),
-    then the last MAX_BARS are returned. The page continues the EMAs on live
+    """Candles + EMA 20/50 (+ the latest RSI 14).
+
+    EMAs are computed over everything fetched (warm-up), then the last MAX_BARS
+    are returned. The page continues the EMAs on live
     updates with the same recursion, starting from the previous bar's values."""
     candles, e20, e50 = [], [], []
+    rsi = RSI(14)
     if not df.empty:
         df = df.reset_index().sort_values("timestamp")
         fast, slow = EMA(20), EMA(50)
@@ -209,6 +234,7 @@ def build_chart_payload(df: pd.DataFrame, symbol: str, timeframe: str, feed: str
             )
             e20.append({"time": t, "value": fast.update(float(r.close))})
             e50.append({"time": t, "value": slow.update(float(r.close))})
+            rsi.update(float(r.close))
     return {
         "symbol": symbol,
         "timeframe": timeframe,
@@ -216,4 +242,5 @@ def build_chart_payload(df: pd.DataFrame, symbol: str, timeframe: str, feed: str
         "bars": candles[-MAX_BARS:],
         "ema20": e20[-MAX_BARS:],
         "ema50": e50[-MAX_BARS:],
+        "rsi14": rsi.value,  # as of the last bar in the payload
     }

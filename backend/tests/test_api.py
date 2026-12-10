@@ -14,7 +14,7 @@ from backend.api.app import Services, create_app
 from backend.api.market import MAX_BARS, MarketData, build_chart_payload
 from backend.api.stream import PriceHub
 from backend.api.watchlist import WATCHLIST
-from backend.strategies.indicators import EMA
+from backend.strategies.indicators import EMA, RSI
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 
@@ -41,7 +41,12 @@ class FakeTrading:
 
 
 def snap(price, prev):
-    return NS(latest_trade=NS(price=price, timestamp=NOW), previous_daily_bar=NS(close=prev))
+    # Last trade at 15:00 ET on Dec 9, inside the session the latest daily bar covers.
+    return NS(
+        latest_trade=NS(price=price, timestamp=datetime(2026, 12, 9, 20, 0, tzinfo=UTC)),
+        daily_bar=NS(close=prev, timestamp=datetime(2026, 12, 9, 5, 0, tzinfo=UTC)),
+        previous_daily_bar=NS(close=prev * 0.9, timestamp=datetime(2026, 12, 8, 5, 0, tzinfo=UTC)),
+    )
 
 
 def bars_df(symbols, n=80):
@@ -109,9 +114,9 @@ def test_positions_orders_clock(client):
 def test_watchlist_has_stocks_and_crypto_with_change_and_sparkline(client):
     rows = {r["symbol"]: r for r in client.get("/api/watchlist").json()}
     assert set(rows) == set(WATCHLIST)
-    assert rows["NVDA"]["change_pct"] == pytest.approx(10.0)
+    assert rows["NVDA"]["change_pct"] == pytest.approx(110 / 90 * 100 - 100)  # in-session trade
     assert rows["BTC/USD"]["asset"] == "crypto"
-    assert rows["BTC/USD"]["change_pct"] == pytest.approx(50 / 52 * 100 - 100)
+    assert rows["BTC/USD"]["change_pct"] == pytest.approx(50 / (52 * 0.9) * 100 - 100)
     assert len(rows["NVDA"]["sparkline"]) == 30
 
 
@@ -136,6 +141,26 @@ def test_bars_rejects_unknown_symbol_and_timeframe(client):
     assert r.status_code == 400
 
 
+def _snap_at(trade_utc):
+    return NS(
+        latest_trade=NS(price=110.0, timestamp=trade_utc),
+        daily_bar=NS(close=105.0, timestamp=datetime(2026, 12, 9, 5, 0, tzinfo=UTC)),
+        previous_daily_bar=NS(close=100.0, timestamp=datetime(2026, 12, 8, 5, 0, tzinfo=UTC)),
+    )
+
+
+def test_reference_close_rule():
+    from backend.api.market import reference_close
+
+    # During the Dec 9 session (15:00 ET): vs Dec 8 close
+    assert reference_close(_snap_at(datetime(2026, 12, 9, 20, 0, tzinfo=UTC)), False) == 100.0
+    # After hours (16:44 ET) and the next pre-market: vs Dec 9 close
+    assert reference_close(_snap_at(datetime(2026, 12, 9, 21, 44, tzinfo=UTC)), False) == 105.0
+    assert reference_close(_snap_at(datetime(2026, 12, 10, 12, 0, tzinfo=UTC)), False) == 105.0
+    # Crypto: always the previous UTC day's close
+    assert reference_close(_snap_at(datetime(2026, 12, 10, 12, 0, tzinfo=UTC)), True) == 100.0
+
+
 def test_upstream_failure_is_502_not_crash(client):
     client.app.state.services.trading = NS(get_account=lambda: 1 / 0)
     assert client.get("/api/account").status_code == 502
@@ -153,6 +178,10 @@ def test_chart_payload_emas_warm_up_then_slice():
     e = EMA(20)
     expected = [e.update(c) for c in closes][-MAX_BARS:]
     assert np.allclose([p["value"] for p in d["ema20"]], expected)
+    r = RSI(14)
+    for c in closes:
+        r.update(c)
+    assert d["rsi14"] == pytest.approx(r.value)
 
 
 # ---------- live price hub ----------

@@ -185,3 +185,7 @@ meridian/
 | 2026-12-10 | Costs: before = 0, after = 5 bps per side, for daily and intraday | One consistent assumption, stress-tested by the sweep |
 | 2026-12-10 | Intraday: SPY and QQQ, regular session only, flat by the close; first idea = opening range breakout on 5-min bars | Simple, explainable, published research to compare against |
 | 2026-12-10 | Dashboard v0 built after engine v1 and before Mean Reversion: prototype look, live Alpaca prices in watchlist and ticker tape, candlestick chart with EMA 20/50, paper equity and positions; strategy cards, signals and news stay placeholders | See real data on screen early; brings part of Phase 4 forward |
+| 2026-12-10 | Dashboard watchlist adds BTC/USD and ETH/USD on Alpaca's live crypto stream | See prices moving outside US market hours |
+| 2026-12-10 | Crypto display price = latest of last trade or bid/ask midpoint | Alpaca's crypto trades are seconds-to-minutes apart; midpoint keeps the price live |
+| 2026-12-10 | Stock change % is measured against the latest regular close before the last trade | After-hours and pre-market moves vs the last close, as brokers show them |
+| 2026-12-10 | Dashboard v0 API is read-only (GET + one price WebSocket), enforced by a test | No order path exists until the risk manager (Phase 3) |
