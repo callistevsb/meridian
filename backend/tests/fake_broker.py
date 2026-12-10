@@ -33,6 +33,8 @@ class FakeBroker:
         out = list(self.orders.values())
         if status == "open":
             out = [o for o in out if o.status.value in ("new", "accepted", "partially_filled")]
+        elif status == "closed":
+            out = [o for o in out if o.status.value in ("filled", "canceled", "expired")]
         return out
 
     def get_clock(self):
