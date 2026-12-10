@@ -86,14 +86,25 @@ def client():
         yield c
 
 
-def test_api_is_read_only():
-    """Dashboard v0 must not be able to send orders: only GETs and the price socket."""
+WRITE_ROUTES = {
+    ("POST", "/api/orders"),
+    ("POST", "/api/kill"),
+    ("POST", "/api/kill/rearm"),
+    ("POST", "/api/strategies/{name}"),
+}
+
+
+def test_only_the_listed_write_routes_exist():
+    """Every write goes through the order router; nothing else may change state."""
     app = create_app(lambda: None)
+    writes = set()
     for route in app.routes:
         if isinstance(route, APIRoute):
-            assert route.methods <= {"GET", "HEAD"}, f"{route.path} allows {route.methods}"
+            for m in route.methods - {"GET", "HEAD"}:
+                writes.add((m, route.path))
         elif isinstance(route, APIWebSocketRoute):
             assert route.path == "/ws/prices"
+    assert writes == WRITE_ROUTES
 
 
 def test_account_and_day_pl(client):
