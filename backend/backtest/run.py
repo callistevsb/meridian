@@ -29,6 +29,7 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.dates as mdates  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
@@ -52,6 +53,16 @@ STRATEGIES: dict[str, Callable[[int], Strategy]] = {
 }
 
 
+def spread_labels(values: list[float], min_gap: float) -> list[float]:
+    """Nudge label heights apart so no two are closer than min_gap (keeps order)."""
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    placed = list(values)
+    for a, b in zip(order, order[1:], strict=False):
+        if placed[b] - placed[a] < min_gap:
+            placed[b] = placed[a] + min_gap
+    return placed
+
+
 def plot_equity(gross: Result, net: Result, bench: Result, label: str, path: Path) -> None:
     fig, ax = plt.subplots(figsize=(10, 5), dpi=150)
     series = [
@@ -59,24 +70,30 @@ def plot_equity(gross: Result, net: Result, bench: Result, label: str, path: Pat
         (gross, STRATEGY_COLOR, "--", f"{label}, before costs"),
         (bench, BENCHMARK_COLOR, "-", f"Buy and hold {BENCHMARK}, after costs"),
     ]
+    ends = []
     for res, color, style, name in series:
         eq = res.equity["equity"]
         ax.plot(eq.index, eq.values, color=color, linestyle=style, linewidth=2, label=name)
-        ax.annotate(
-            f"${eq.iloc[-1]:,.0f}",
-            (eq.index[-1], eq.iloc[-1]),
-            xytext=(6, 0),
-            textcoords="offset points",
+        ends.append((eq.index[-1], float(eq.iloc[-1])))
+    lo, hi = ax.get_ylim()
+    x0, x1 = ax.get_xlim()
+    heights = spread_labels([v for _, v in ends], min_gap=(hi - lo) * 0.045)
+    for (x, v), y in zip(ends, heights, strict=True):
+        ax.text(
+            mdates.date2num(x) + (x1 - x0) * 0.01,
+            y,
+            f"${v:,.0f}",
             va="center",
             fontsize=9,
             color="#333333",
+            clip_on=False,
         )
     ax.set_title(f"Equity: {label} vs buy and hold {BENCHMARK}", loc="left", fontsize=12)
     ax.yaxis.set_major_formatter(matplotlib.ticker.StrMethodFormatter("${x:,.0f}"))
     ax.grid(axis="y", color="#e5e5e5", linewidth=0.8)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
-    ax.legend(frameon=False, loc="upper left")
+    ax.legend(frameon=False, loc="best")
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)

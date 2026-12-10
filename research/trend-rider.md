@@ -1,7 +1,8 @@
 # Trend Rider
 
-Status: **Phase 1.** Rules fixed; development-period (2016–2021) results below.
-Validation (2022–2023) not run yet.
+Status: **Rejected on validation (2026-12-10).** Failed both pre-set criteria on
+2022–2023. Kept, frozen, as the slow baseline for comparing other strategies; it
+will not trade on paper. Development (2016–2021) and validation results below.
 
 ## Idea
 
@@ -42,7 +43,7 @@ it buys straight away instead of waiting for a fresh cross.
 
 Decided 2026-12-09. Trend Rider is rejected if, on the 2022–2023 validation period:
 
-- its Sharpe ratio is below half of its 2016–2021 Sharpe (below **0.60**, given the
+- its Sharpe ratio is below half of its 2016–2021 Sharpe (below **0.605**, given the
   1.21 measured below), **or**
 - its max drawdown is not smaller than buy and hold SPY's over the same period.
 
@@ -125,6 +126,90 @@ with the recursion above, and each signal day is the first close with EMA20 > EM
 | 3 | 2018-05-11 | 2018-05-14 | 241.5207 | 550 | 2018-10-16 | 245.2573 | +$2,055.14 | Yes |
 | 4 | 2019-02-01 | 2019-02-04 | 241.1405 | 559 | 2019-06-03 | 246.6366 | +$3,072.33 | Yes |
 | 5 | 2019-06-11 | 2019-06-12 | 258.8193 | 533 | 2019-08-16 | 257.8810 | −$500.14 | Yes |
+
+## Validation (2022–2023, SPY), run once on 2026-12-10
+
+`uv run python -m backend.backtest.run --start 2022-01-01 --end 2023-12-31`: 501
+daily bars (2022-01-03 to 2023-12-29), same rules and costs as above.
+
+**Method, fixed and committed before the run** (commit `3fb3cd5`): the EMAs warm up
+on the 252 trading days before 2022-01-03, as they would live; trading and all
+results start on 2022-01-03 with $100,000. A cold start would keep the strategy
+flat for its first 50 bars, through most of the Q1 2022 fall, which flatters it
+for reasons unrelated to the rule.
+
+### Verdict: fails both criteria
+
+| Criterion | Required | Result (after costs) | Pass? |
+|---|---|---|---|
+| Sharpe ≥ half of the 2016–2021 Sharpe (1.21) | ≥ 0.605 | **−0.68** | No |
+| Max drawdown smaller than SPY buy and hold's | < 24.75% | **26.0%** | No |
+
+| Metric | Trend Rider, before costs | Trend Rider, after costs | Buy & hold SPY, after costs |
+|---|---|---|---|
+| Final equity | $85,341 | $84,733 | $102,272 |
+| CAGR | −7.7% | −8.0% | +1.1% |
+| Volatility | 11.3% | 11.3% | 19.5% |
+| Sharpe | −0.65 | −0.68 | 0.16 |
+| Sortino | −0.85 | −0.89 | 0.22 |
+| Max drawdown (days under water) | −25.6% (500) | −26.0% (500) | −24.75% (488) |
+| Trades | 8 | 8 (1 open) | 1 |
+| Win rate (closed) | 1 of 7 | 1 of 7 | n/a |
+| Exposure | 56% | 56% | 100% |
+| Costs paid | $0 | $613 | $50 |
+
+| Year | Trend Rider | Buy & hold SPY |
+|---|---|---|
+| 2022 | −24.4% (5 trades, all losers) | −18.9% |
+| 2023 | +12.1% | +26.1% |
+
+Cost sweep: it loses money at every slippage level, including zero (total return
+−14.7% at 0 bps, −17.1% at 20 bps per side). Costs are not the problem.
+
+![Validation equity curve](img/trend-rider-v0-spy-2022-2023-validation.png)
+
+| # | Entry | Exit | Return |
+|---|---|---|---|
+| 1 | 2022-01-04 | 2022-01-24 | −9.9% |
+| 2 | 2022-03-31 | 2022-04-25 | −7.6% |
+| 3 | 2022-08-03 | 2022-09-09 | −1.9% |
+| 4 | 2022-09-12 | 2022-09-14 | −3.6% |
+| 5 | 2022-11-16 | 2022-12-29 | −4.0% |
+| 6 | 2023-01-13 | 2023-03-14 | −0.9% |
+| 7 | 2023-03-31 | 2023-09-26 | +6.7% |
+| 8 | 2023-11-15 | open | +6.0% (marked at last close) |
+
+### Why it failed
+
+- **The kind of decline changed.** The development period's big fall was the 2020
+  crash: fast and V-shaped, where one early exit saved most of the drop. 2022 was
+  a slow bear market broken by sharp rallies. Each rally lifted EMA20 above EMA50
+  just long enough to buy near the top of the bounce, and the next leg down
+  forced a sale lower: five 2022 trades, five losses.
+- **It started long into the January 2022 sell-off.** The 2021 uptrend left EMA20
+  above EMA50, so trade 1 bought on 2022-01-04, close to the market top, and lost
+  9.9% in three weeks. That is what the strategy would really have done live.
+- **It also missed most of the 2023 recovery** (+12% vs +26%): the trend signal
+  turned on late and was knocked out again in March and September.
+- This matches the caution in the development write-up: 8 trades, with nearly all
+  of the edge from a single exit in 2020, was too small a sample to trust.
+
+### Cold start, for comparison only
+
+With indicators starting cold on 2022-01-03 the result would have been −2.1%,
+Sharpe −0.05, max drawdown −15.1%. It would still fail the Sharpe test, but it
+would have *passed* the drawdown test, purely because the strategy sat out the
+first 50 bars. That is why the warm-up method was fixed before the run.
+
+### What this means for the project
+
+- Under the promotion rules, Trend Rider v0 does not go to paper trading.
+- 2022–2023 has now been seen for Trend Rider. Any variant built after this (the
+  2×ATR trailing stop, other EMA lengths) would be designed with that knowledge,
+  so 2022–2023 can no longer validate it honestly. A Trend Rider variant could
+  only be judged on the 2024–now holdout, which is used once, at the end.
+- It stays in the repo, frozen, as the slow baseline that faster strategies are
+  compared against.
 
 ## Known biases and limits
 

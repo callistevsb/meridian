@@ -189,3 +189,6 @@ meridian/
 | 2026-12-10 | Crypto display price = latest of last trade or bid/ask midpoint | Alpaca's crypto trades are seconds-to-minutes apart; midpoint keeps the price live |
 | 2026-12-10 | Stock change % is measured against the latest regular close before the last trade | After-hours and pre-market moves vs the last close, as brokers show them |
 | 2026-12-10 | Dashboard v0 API is read-only (GET + one price WebSocket), enforced by a test | No order path exists until the risk manager (Phase 3) |
+| 2026-12-10 | Validation runs warm indicators up on the year before the period; trading and results start at the period start | Live, indicators have history; a cold start sits out the first bars and biases results |
+| 2026-12-10 | Trend Rider v0 rejected: 2022–2023 Sharpe −0.68 (needed ≥ 0.605), max drawdown 26.0% vs SPY 24.75% | Failed both pre-set criteria; kept frozen as the slow baseline, never promoted to paper |
+| 2026-12-10 | Trend Rider variants can only be validated on the 2024–now holdout | 2022–2023 has been seen for Trend Rider |
