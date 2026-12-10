@@ -499,6 +499,7 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGINT, handle)
         signal.signal(signal.SIGTERM, handle)
         bot.store.event("bot_started", f"bot started (pid {os.getpid()})")
+        bot.store.set_flag("bot", {"heartbeat": now_iso(), "pid": os.getpid(), "next_run": None})
         cmd_status(bot)
         print("Running. Leave this window open; press Ctrl+C to stop.")
         try:
