@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { ChartPanel } from "./components/ChartPanel";
+import { OfflineBanner } from "./components/OfflineBanner";
 import { NewsPanel, PositionsOrders, RiskPanel } from "./components/Panels";
 import { TickerTape } from "./components/TickerTape";
 import { TopBar } from "./components/TopBar";
 import { OrderTicket, SignalsPanel, StrategyPanel } from "./components/Trading";
 import { Watchlist } from "./components/Watchlist";
 import type { Account, Clock, IndexRow, Order, Position, RiskInfo, StrategyCard, Trade, WatchRow } from "./lib/api";
-import { useLivePrices, usePoll } from "./lib/hooks";
+import { useBackendHealth, useLivePrices, usePoll } from "./lib/hooks";
 
 // Every number on this screen comes from the backend (paper account + Alpaca
 // market data). Orders go through the backend's risk manager.
@@ -14,6 +15,8 @@ export default function App() {
   const [selected, setSelected] = useState("NVDA");
   const [tick, setTick] = useState(0); // bump to refresh right after an action
   const refresh = () => setTick((t) => t + 1);
+  const health = useBackendHealth(5_000, refresh); // reload everything when it's back
+  const offline = health.online === false;
   const { prices, status, connected } = useLivePrices();
   const account = usePoll<Account>("/api/account", 5_000);
   const positions = usePoll<Position[]>(`/api/positions?r=${tick}`, 5_000);
@@ -29,7 +32,12 @@ export default function App() {
   const card = strategies.data?.[0] ?? null;
 
   return (
-    <div className="mx-auto flex min-h-full max-w-[1500px] flex-col">
+    <>
+    <OfflineBanner health={health} />
+    <div
+      className={`mx-auto flex min-h-full max-w-[1500px] flex-col transition ${offline ? "opacity-60 saturate-50" : ""}`}
+      aria-busy={offline}
+    >
       <TopBar
         account={account.data}
         accountError={account.error}
@@ -66,5 +74,6 @@ export default function App() {
         Paper trading only · every order passes the risk manager · Mean Reversion bot = forward test, experimental, not validated · stock prices: IEX exchange (free plan) · crypto: Alpaca crypto feed
       </footer>
     </div>
+    </>
   );
 }

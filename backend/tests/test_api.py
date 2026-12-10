@@ -272,3 +272,9 @@ def test_hub_runs_fake_streams_and_stops():
         await hub.stop()
 
     asyncio.run(scenario())
+
+
+def test_health_is_the_dashboards_liveness_check(client):
+    # The offline banner polls this; it must answer from local state only.
+    r = client.get("/api/health")
+    assert r.status_code == 200 and r.json()["ok"] is True

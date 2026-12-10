@@ -122,7 +122,10 @@ uv run uvicorn backend.api.app:app --host 127.0.0.1 --port 8000
 npm --prefix frontend run dev
 ```
 
-Then open http://localhost:5173. The dashboard is optional for the bot: the bot
+Then open http://localhost:5173. If the API stops, a red **Backend offline**
+banner appears within about 10 seconds. It says when the API went down and how
+old the numbers are, and the page dims. It clears and reloads by itself once the
+API is back. The dashboard is optional for the bot: the bot
 runs on its own, and the dashboard only shows and controls it.
 
 ## Safety, in one place
