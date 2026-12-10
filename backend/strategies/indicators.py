@@ -41,6 +41,12 @@ class SMA:
         self.value = self.total / self.n if len(self.window) == self.n else None
         return self.value
 
+    def peek(self, x: float) -> float | None:
+        """The value update(x) would return, without storing x."""
+        if len(self.window) == self.n:
+            return (self.total - self.window[0] + x) / self.n
+        return (self.total + x) / self.n if len(self.window) == self.n - 1 else None
+
 
 class RSI:
     """Wilder's RSI.
@@ -62,26 +68,36 @@ class RSI:
         self.value: float | None = None
 
     def update(self, close: float) -> float | None:
+        self.value = self._step(close, commit=True)
+        return self.value
+
+    def peek(self, close: float) -> float | None:
+        """The value update(close) would return, without storing close."""
+        return self._step(close, commit=False)
+
+    def _step(self, close: float, commit: bool) -> float | None:
         if self.prev is None:
-            self.prev = close
+            if commit:
+                self.prev = close
             return None
         change = close - self.prev
-        self.prev = close
         gain, loss = max(change, 0.0), max(-change, 0.0)
 
         if self.avg_gain is None:
-            self.gains.append(gain)
-            self.losses.append(loss)
-            if len(self.gains) < self.n:
+            gains, losses = self.gains + [gain], self.losses + [loss]
+            if commit:
+                self.prev, self.gains, self.losses = close, gains, losses
+            if len(gains) < self.n:
                 return None
-            self.avg_gain = sum(self.gains) / self.n
-            self.avg_loss = sum(self.losses) / self.n
+            avg_gain, avg_loss = sum(gains) / self.n, sum(losses) / self.n
         else:
-            self.avg_gain = (self.avg_gain * (self.n - 1) + gain) / self.n
-            self.avg_loss = (self.avg_loss * (self.n - 1) + loss) / self.n
+            avg_gain = (self.avg_gain * (self.n - 1) + gain) / self.n
+            avg_loss = (self.avg_loss * (self.n - 1) + loss) / self.n
+            if commit:
+                self.prev = close
+        if commit:
+            self.avg_gain, self.avg_loss = avg_gain, avg_loss
 
-        if self.avg_loss == 0:
-            self.value = 50.0 if self.avg_gain == 0 else 100.0
-        else:
-            self.value = 100 - 100 / (1 + self.avg_gain / self.avg_loss)
-        return self.value
+        if avg_loss == 0:
+            return 50.0 if avg_gain == 0 else 100.0
+        return 100 - 100 / (1 + avg_gain / avg_loss)
