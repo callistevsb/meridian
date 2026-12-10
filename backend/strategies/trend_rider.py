@@ -1,45 +1,49 @@
-"""Trend Rider, Phase 1 version: EMA 20/50 crossover, long or flat, no stop.
+"""Trend Rider v0 (frozen baseline): EMA 20/50, long or flat, no stop.
 
-Rule: after a 50-bar warm-up, be fully long while EMA(20) > EMA(50) at the close,
-otherwise flat. The ATR trailing stop is added in Phase 2.
-
-EMA definition (so it can be rebuilt in a spreadsheet):
-    alpha = 2 / (n + 1)
-    EMA[0] = close[0]
-    EMA[t] = alpha * close[t] + (1 - alpha) * EMA[t-1]
+Rule, per symbol: after a 50-bar warm-up, hold `weight` of equity while
+EMA(20) > EMA(50) at the close, otherwise flat. With one symbol and weight 1.0
+this is exactly the Phase 1 strategy that passed the hand check; a regression
+test holds it to the same trades.
 """
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 import pandas as pd
 
-from backend.strategies.base import Decision
-
-
-def ema(series: pd.Series, n: int) -> pd.Series:
-    return series.ewm(span=n, adjust=False).mean()
+from backend.strategies.base import Bar, Decision, PortfolioView
+from backend.strategies.indicators import EMA
 
 
 @dataclass
 class TrendRider:
     fast: int = 20
     slow: int = 50
+    weight: float = 1.0
     name: str = "trend_rider"
+    _state: dict[str, tuple[EMA, EMA]] = field(default_factory=dict, repr=False)
 
-    def decide(self, history: pd.DataFrame) -> Decision:
-        close = history["close"]
-        fast = float(ema(close, self.fast).iloc[-1])
-        slow = float(ema(close, self.slow).iloc[-1])
-        warmed_up = len(close) >= self.slow
-        target = 1.0 if warmed_up and fast > slow else 0.0
-        return Decision(target, {f"ema{self.fast}": fast, f"ema{self.slow}": slow})
+    def on_bar(
+        self, ts: pd.Timestamp, bars: Mapping[str, Bar], portfolio: PortfolioView
+    ) -> dict[str, Decision]:
+        out = {}
+        for symbol, bar in bars.items():
+            fast, slow = self._state.setdefault(symbol, (EMA(self.fast), EMA(self.slow)))
+            f, s = fast.update(bar.close), slow.update(bar.close)
+            warmed_up = slow.count >= self.slow
+            target = self.weight if warmed_up and f > s else 0.0
+            out[symbol] = Decision(target, {f"ema{self.fast}": f, f"ema{self.slow}": s})
+        return out
 
 
 @dataclass
 class BuyAndHold:
-    """Benchmark: fully long from the first possible fill."""
+    """Benchmark: hold `weight` of equity in every symbol from the first possible fill."""
 
+    weight: float = 1.0
     name: str = "buy_and_hold"
 
-    def decide(self, history: pd.DataFrame) -> Decision:
-        return Decision(1.0)
+    def on_bar(
+        self, ts: pd.Timestamp, bars: Mapping[str, Bar], portfolio: PortfolioView
+    ) -> dict[str, Decision]:
+        return {symbol: Decision(self.weight) for symbol in bars}

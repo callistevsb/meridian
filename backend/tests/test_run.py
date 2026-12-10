@@ -34,7 +34,14 @@ def test_run_writes_all_outputs(tmp_path, monkeypatch):
     assert run_mod.main() == 0
 
     out = tmp_path / "research/results/trend_rider_SPY_2016-01-01_2021-12-31"
-    for name in ["bars_with_signals.csv", "trades.csv", "metrics.csv", "equity.png"]:
+    for name in [
+        "bars_with_signals_SPY.csv", "trades.csv", "fills.csv", "metrics.csv",
+        "yearly.csv", "cost_sweep.csv", "equity.png",
+    ]:  # fmt: skip
         assert (out / name).exists(), name
-    signals = pd.read_csv(out / "bars_with_signals.csv")
-    assert {"ema20", "ema50", "target", "shares", "equity"} <= set(signals.columns)
+    signals = pd.read_csv(out / "bars_with_signals_SPY.csv")
+    assert {"ema20", "ema50", "target", "shares"} <= set(signals.columns)
+    metrics = pd.read_csv(out / "metrics.csv", index_col=0)
+    assert {"strategy_before_costs", "strategy_after_costs", "SPY_after_costs"} <= set(
+        metrics.columns
+    )

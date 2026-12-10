@@ -1,24 +1,33 @@
-"""A simple bar-by-bar backtester for one symbol (Phase 1).
+"""Portfolio backtester, engine v1: many symbols, one cash balance, any timeframe.
 
-Timing, which is what prevents look-ahead:
-  1. At bar t's close the strategy sees bars[0..t] and returns a target.
-  2. If the target changed, an order fills at bar t+1's OPEN.
-  3. A signal on the last bar has no next open, so it is ignored.
+Timing (unchanged from the hand-verified Phase 1 engine):
+  1. At each timestamp's close the strategy receives that timestamp's bars only
+     and returns a target fraction of equity per symbol.
+  2. If a symbol's target changed, an order fills at that symbol's NEXT open.
+  3. A signal on a symbol's last bar has no next open, so it is ignored.
 
-Costs: slippage in basis points makes buys fill above the open and sells below
-it; a flat commission per order is charged too (zero by default, as at Alpaca).
+At each fill timestamp, sells execute before buys so freed cash can be reused.
+Buys are sized as target x equity (valued at the opens) in whole shares, and
+are capped by available cash: the portfolio never borrows.
 
-Sizing: target fraction of equity in whole shares, computed at the fill price.
-Orders are only sent when the target changes, so a fully-long position is not
-rebalanced every day as its value drifts.
+Costs: slippage in basis points makes buys fill above the reference price and
+sells below it; a flat commission per order is added. Each fill records what
+it paid in costs, so results can be reported before and after costs.
+
+Intraday option `flatten_at_session_end`: on each symbol's last bar of a
+trading day, any position is sold at that bar's close (minus slippage) and any
+order waiting for the next open is dropped, so nothing is held overnight.
+
+Run time is linear in the number of bars: strategies update incrementally.
 """
 
 import math
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
-from backend.strategies.base import Strategy
+from backend.strategies.base import Bar, PortfolioView, Strategy
 
 
 @dataclass(frozen=True)
@@ -33,124 +42,228 @@ class CostModel:
         return price * (1 - self.slippage_bps / 10_000)
 
 
+ZERO_COSTS = CostModel(slippage_bps=0.0, commission_per_order=0.0)
+
+FILL_COLUMNS = [
+    "date", "symbol", "side", "qty", "price", "ref_price", "slippage", "commission", "reason",
+]  # fmt: skip
+TRADE_COLUMNS = [
+    "symbol", "entry_date", "entry_price", "qty", "exit_date", "exit_price",
+    "pnl", "return_pct", "bars_held", "costs", "status",
+]  # fmt: skip
+
+
 @dataclass
 class Result:
     strategy: str
-    bars: pd.DataFrame  # one row per bar: prices, indicators, target, position, equity
-    fills: pd.DataFrame  # every order fill
-    trades: pd.DataFrame  # round trips (entry to exit)
+    symbols: list[str]
+    equity: pd.DataFrame  # per timestamp: cash, equity, invested, positions
+    signals: dict[str, pd.DataFrame]  # per symbol, per bar: OHLC, indicators, target, shares
+    fills: pd.DataFrame
+    trades: pd.DataFrame  # round trips, flat to flat, per symbol
     initial_cash: float
     costs: CostModel = field(default_factory=CostModel)
 
+    @property
+    def total_costs(self) -> float:
+        return float(self.fills["slippage"].sum() + self.fills["commission"].sum())
+
 
 def run_backtest(
-    bars: pd.DataFrame,
+    bars: dict[str, pd.DataFrame] | pd.DataFrame,
     strategy: Strategy,
     initial_cash: float = 100_000.0,
     costs: CostModel | None = None,
+    flatten_at_session_end: bool = False,
+    symbol: str = "SYM",
 ) -> Result:
+    """`bars`: {symbol: DataFrame indexed by timestamp with open/high/low/close/volume}.
+    A single DataFrame is accepted for one symbol (named by `symbol`)."""
     costs = costs or CostModel()
-    if bars.empty:
+    if isinstance(bars, pd.DataFrame):
+        bars = {symbol: bars}
+    bars = {s: df for s, df in bars.items() if not df.empty}
+    if not bars:
         raise ValueError("No bars to backtest")
 
+    symbols = sorted(bars)
+    timeline = pd.DatetimeIndex(sorted(set().union(*(df.index for df in bars.values()))))
+    n = len(timeline)
+
+    # Per symbol: OHLCV as a numpy array, and its row number at each timeline step (-1 = no bar).
+    arr = {s: bars[s][["open", "high", "low", "close", "volume"]].to_numpy(float) for s in symbols}
+    pos = {
+        s: pd.Series(np.arange(len(bars[s])), index=bars[s].index)
+        .reindex(timeline)
+        .fillna(-1)
+        .astype(int)
+        .to_numpy()
+        for s in symbols
+    }
+    last_row = {s: len(bars[s]) - 1 for s in symbols}
+    if flatten_at_session_end:
+        session_end = {
+            s: np.r_[bars[s].index.normalize()[1:] != bars[s].index.normalize()[:-1], True]
+            for s in symbols
+        }
+
     cash = initial_cash
-    shares = 0
-    current_target = 0.0
-    pending_target: float | None = None
-    rows, fills = [], []
+    shares = dict.fromkeys(symbols, 0)
+    current_target = dict.fromkeys(symbols, 0.0)
+    pending: dict[str, float] = {}
+    last_price = dict.fromkeys(symbols, math.nan)
+    fills: list[dict] = []
+    equity_rows: list[tuple] = []
+    signal_rows: dict[str, list[dict]] = {s: [] for s in symbols}
 
-    for t in range(len(bars)):
-        bar = bars.iloc[t]
-        date = bars.index[t]
-
-        # --- 1. Fill any order decided at the previous close, at this bar's open.
-        if pending_target is not None:
-            open_px = float(bar["open"])
-            if pending_target > current_target:  # buy
-                px = costs.buy_price(open_px)
-                equity = cash + shares * open_px
-                budget = pending_target * equity - shares * open_px - costs.commission_per_order
-                qty = max(0, math.floor(budget / px))
-                side = "buy"
-            else:  # sell down to target
-                px = costs.sell_price(open_px)
-                equity = cash + shares * open_px
-                keep = math.floor(pending_target * equity / open_px)
-                qty = max(0, shares - keep)
-                side = "sell"
-            if qty > 0:
-                signed = qty if side == "buy" else -qty
-                shares += signed
-                cash -= signed * px + costs.commission_per_order
-                fills.append({"date": date, "side": side, "qty": qty, "price": px, "open": open_px})
-            current_target = pending_target
-            pending_target = None
-
-        # --- 2. Decide at this bar's close, using only bars up to and including t.
-        decision = strategy.decide(bars.iloc[: t + 1])
-        if decision.target != current_target and t < len(bars) - 1:
-            pending_target = decision.target
-
-        close_px = float(bar["close"])
-        rows.append(
+    def fill(ts, sym, side, qty, ref, reason):
+        nonlocal cash
+        px = costs.buy_price(ref) if side == "buy" else costs.sell_price(ref)
+        signed = qty if side == "buy" else -qty
+        shares[sym] += signed
+        cash -= signed * px + costs.commission_per_order
+        fills.append(
             {
-                "date": date,
-                "open": float(bar["open"]),
-                "high": float(bar["high"]),
-                "low": float(bar["low"]),
-                "close": close_px,
-                **decision.info,
-                "target": decision.target,
-                "shares": shares,
-                "cash": cash,
-                "equity": cash + shares * close_px,
-            }
+                "date": ts,
+                "symbol": sym,
+                "side": side,
+                "qty": qty,
+                "price": px,
+                "ref_price": ref,
+                "slippage": abs(px - ref) * qty,
+                "commission": costs.commission_per_order,
+                "reason": reason,
+            }  # fmt: skip
         )
 
-    bars_out = pd.DataFrame(rows).set_index("date")
-    fills_df = pd.DataFrame(fills, columns=["date", "side", "qty", "price", "open"])
-    trades_df = _round_trips(fills_df, bars_out, costs)
-    return Result(strategy.name, bars_out, fills_df, trades_df, initial_cash, costs)
+    for i in range(n):
+        ts = timeline[i]
+        today = {s: pos[s][i] for s in symbols if pos[s][i] >= 0}
 
+        # --- 1. Fill orders decided at the previous close, at this bar's open.
+        to_fill = [s for s in pending if s in today]
+        if to_fill:
+            opens = {s: arr[s][today[s], 0] for s in today}
+            equity_open = cash + sum(
+                q * opens.get(s, last_price[s]) for s, q in shares.items() if q
+            )
+            sells = [s for s in to_fill if pending[s] < current_target[s]]
+            buys = [s for s in to_fill if pending[s] > current_target[s]]
+            for s in sells:
+                keep = math.floor(pending[s] * equity_open / opens[s])
+                qty = max(0, shares[s] - keep)
+                if qty:
+                    fill(ts, s, "sell", qty, opens[s], "signal")
+            for s in buys:
+                px = costs.buy_price(opens[s])
+                budget = (
+                    pending[s] * equity_open - shares[s] * opens[s] - costs.commission_per_order
+                )
+                affordable = (cash - costs.commission_per_order) / px
+                qty = max(0, math.floor(min(budget / px, affordable)))
+                if qty:
+                    fill(ts, s, "buy", qty, opens[s], "signal")
+            for s in to_fill:
+                current_target[s] = pending.pop(s)
 
-def _round_trips(fills: pd.DataFrame, bars: pd.DataFrame, costs: CostModel) -> pd.DataFrame:
-    """Pair each buy with the next sell. Phase 1 strategies are all-in/all-out."""
-    cols = [
-        "entry_date",
-        "entry_price",
-        "qty",
-        "exit_date",
-        "exit_price",
-        "pnl",
-        "return_pct",
-        "bars_held",
-        "status",
-    ]
-    trades, open_buy = [], None
-    for f in fills.itertuples():
-        if f.side == "buy":
-            open_buy = f
-        elif open_buy is not None:
-            trades.append(_trade(open_buy, f.date, f.price, f.qty, bars, costs, "closed"))
-            open_buy = None
-    if open_buy is not None:  # still open at the end: mark to the last close
-        last = bars.index[-1]
-        trades.append(
-            _trade(open_buy, last, bars["close"].iloc[-1], open_buy.qty, bars, costs, "open")
+        # --- 2. Decide at this bar's close, with only this timestamp's bars.
+        for s, r in today.items():
+            last_price[s] = arr[s][r, 3]
+        invested = sum(q * last_price[s] for s, q in shares.items() if q)
+        view = PortfolioView(cash=cash, equity=cash + invested, shares=dict(shares))
+        bars_now = {s: Bar(*arr[s][r]) for s, r in today.items()}
+        decisions = strategy.on_bar(ts, bars_now, view)
+
+        for s, d in decisions.items():
+            if s not in today:
+                continue
+            if d.target != current_target[s] and today[s] < last_row[s]:
+                pending[s] = d.target
+
+        # --- 3. Intraday: flatten anything still held at the session's last bar.
+        if flatten_at_session_end:
+            for s, r in today.items():
+                if session_end[s][r]:
+                    pending.pop(s, None)
+                    if shares[s] > 0:
+                        fill(ts, s, "sell", shares[s], arr[s][r, 3], "session_end")
+                    current_target[s] = 0.0
+
+        # --- 4. Record.
+        invested = sum(q * last_price[s] for s, q in shares.items() if q)
+        equity_rows.append(
+            (ts, cash, cash + invested, invested, sum(1 for q in shares.values() if q))
         )
-    return pd.DataFrame(trades, columns=cols)
+        for s, r in today.items():
+            o, h, lo, c, _ = arr[s][r]
+            d = decisions.get(s)
+            signal_rows[s].append(
+                {
+                    "date": ts,
+                    "open": o,
+                    "high": h,
+                    "low": lo,
+                    "close": c,
+                    **(d.info if d else {}),
+                    "target": d.target if d else current_target[s],
+                    "shares": shares[s],
+                }  # fmt: skip
+            )
+
+    equity = pd.DataFrame(
+        equity_rows, columns=["date", "cash", "equity", "invested", "positions"]
+    ).set_index("date")
+    signals = {s: pd.DataFrame(rows).set_index("date") for s, rows in signal_rows.items()}
+    fills_df = pd.DataFrame(fills, columns=FILL_COLUMNS)
+    trades = _round_trips(fills_df, signals)
+    return Result(strategy.name, symbols, equity, signals, fills_df, trades, initial_cash, costs)
 
 
-def _trade(buy, exit_date, exit_price, qty, bars, costs, status) -> dict:
-    pnl = (exit_price - buy.price) * qty - 2 * costs.commission_per_order
+def _round_trips(fills: pd.DataFrame, signals: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """One trade per symbol per stretch from flat back to flat.
+
+    Entry/exit prices are the average fill prices (slippage included, commission
+    not); pnl subtracts the commissions actually paid.
+    """
+    trades = []
+    for sym, f in fills.groupby("symbol", sort=True):
+        held, t = 0, None
+        for row in f.itertuples():
+            if t is None:
+                t = {"symbol": sym, "entry_date": row.date, "buy_qty": 0, "buy_value": 0.0,
+                     "sell_qty": 0, "sell_value": 0.0, "commission": 0.0, "costs": 0.0}  # fmt: skip
+            if row.side == "buy":
+                t["buy_qty"] += row.qty
+                t["buy_value"] += row.qty * row.price
+                held += row.qty
+            else:
+                t["sell_qty"] += row.qty
+                t["sell_value"] += row.qty * row.price
+                held -= row.qty
+            t["commission"] += row.commission
+            t["costs"] += row.slippage + row.commission
+            if held == 0:
+                trades.append(_close(t, row.date, signals[sym], "closed"))
+                t = None
+        if t is not None:  # still open: mark the rest to the last close
+            t["sell_value"] += held * signals[sym]["close"].iloc[-1]
+            t["sell_qty"] += held
+            trades.append(_close(t, signals[sym].index[-1], signals[sym], "open"))
+    return pd.DataFrame(trades, columns=TRADE_COLUMNS)
+
+
+def _close(t: dict, exit_date, sig: pd.DataFrame, status: str) -> dict:
+    pnl = t["sell_value"] - t["buy_value"] - t["commission"]
     return {
-        "entry_date": buy.date,
-        "entry_price": buy.price,
-        "qty": qty,
+        "symbol": t["symbol"],
+        "entry_date": t["entry_date"],
+        "entry_price": t["buy_value"] / t["buy_qty"],
+        "qty": t["buy_qty"],
         "exit_date": exit_date,
-        "exit_price": exit_price,
+        "exit_price": t["sell_value"] / t["sell_qty"],
         "pnl": pnl,
-        "return_pct": (exit_price / buy.price - 1) * 100,
-        "bars_held": bars.index.get_loc(exit_date) - bars.index.get_loc(buy.date),
+        "return_pct": pnl / t["buy_value"] * 100,
+        "bars_held": sig.index.get_loc(exit_date) - sig.index.get_loc(t["entry_date"]),
+        "costs": t["costs"],
         "status": status,
     }

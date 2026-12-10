@@ -1,18 +1,23 @@
-"""Run a backtest against stored bars and write files you can check by hand.
+"""Run a backtest against stored daily bars and write files you can check by hand.
 
-    python -m backend.backtest.run                      # Trend Rider on SPY, 2016-2021
-    python -m backend.backtest.run --start 2016-01-01 --end 2021-12-31 --symbol SPY
+    python -m backend.backtest.run                                  # Trend Rider, SPY, 2016-2021
+    python -m backend.backtest.run --symbols SPY QQQ --start 2022-01-01 --end 2023-12-31
 
-Defaults to the development period (CLAUDE.md: develop on 2016-2021). Output goes
-to research/results/<strategy>_<symbol>_<start>_<end>/:
-    bars_with_signals.csv   every bar: OHLC, EMAs, target, shares, cash, equity
-    trades.csv              round trips with fill prices (slippage included)
-    benchmark_bars.csv      the same for buy-and-hold
-    metrics.csv             strategy vs buy-and-hold side by side
-    equity.png              equity curves
+Defaults to the development period (CLAUDE.md: develop on 2016-2021). Every run
+reports the strategy before costs (zero slippage and commission) and after
+costs, against buy-and-hold SPY under the same costs. Output goes to
+research/results/<strategy>_<symbols>_<start>_<end>/:
+
+    metrics.csv                 strategy and SPY benchmark, before and after costs
+    yearly.csv                  year-by-year results, after costs
+    cost_sweep.csv              results at 0/2/5/10/20 bps slippage per side
+    trades.csv, fills.csv       after costs; fills show the slippage paid
+    bars_with_signals_<SYM>.csv every bar: OHLC, indicators, target, shares
+    equity.csv, equity.png      equity curves
 """
 
 import argparse
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -22,24 +27,36 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from backend.backtest.engine import CostModel, Result, run_backtest  # noqa: E402
-from backend.backtest.metrics import compute_metrics  # noqa: E402
+from backend.backtest.engine import CostModel, Result  # noqa: E402
+from backend.backtest.metrics import compute_metrics, yearly_table  # noqa: E402
+from backend.backtest.report import breakeven_bps, cost_sweep, gross_and_net  # noqa: E402
 from backend.config import PROJECT_ROOT, get_settings  # noqa: E402
 from backend.data.bars import connect, load_bars  # noqa: E402
+from backend.strategies.base import Strategy  # noqa: E402
 from backend.strategies.trend_rider import BuyAndHold, TrendRider  # noqa: E402
 
 DEV_START, DEV_END = date(2016, 1, 1), date(2021, 12, 31)
+BENCHMARK = "SPY"
+BREAKEVEN_CAP = 200.0  # bps per side; search limit for the break-even slippage
 STRATEGY_COLOR, BENCHMARK_COLOR = "#257de0", "#f47230"  # categorical slots 1 and 2
 
+# name -> function(number of symbols) -> fresh strategy instance
+STRATEGIES: dict[str, Callable[[int], Strategy]] = {
+    "trend_rider": lambda n: TrendRider(weight=1 / n),
+    "buy_and_hold": lambda n: BuyAndHold(weight=1 / n),
+}
 
-def plot_equity(strategy: Result, benchmark: Result, symbol: str, path: Path) -> None:
+
+def plot_equity(gross: Result, net: Result, bench: Result, label: str, path: Path) -> None:
     fig, ax = plt.subplots(figsize=(10, 5), dpi=150)
-    for res, color, label in [
-        (strategy, STRATEGY_COLOR, "Trend Rider (EMA 20/50)"),
-        (benchmark, BENCHMARK_COLOR, f"Buy and hold {symbol}"),
-    ]:
-        eq = res.bars["equity"]
-        ax.plot(eq.index, eq.values, color=color, linewidth=2, label=label)
+    series = [
+        (net, STRATEGY_COLOR, "-", f"{label}, after costs"),
+        (gross, STRATEGY_COLOR, "--", f"{label}, before costs"),
+        (bench, BENCHMARK_COLOR, "-", f"Buy and hold {BENCHMARK}, after costs"),
+    ]
+    for res, color, style, name in series:
+        eq = res.equity["equity"]
+        ax.plot(eq.index, eq.values, color=color, linestyle=style, linewidth=2, label=name)
         ax.annotate(
             f"${eq.iloc[-1]:,.0f}",
             (eq.index[-1], eq.iloc[-1]),
@@ -49,7 +66,7 @@ def plot_equity(strategy: Result, benchmark: Result, symbol: str, path: Path) ->
             fontsize=9,
             color="#333333",
         )
-    ax.set_title(f"Equity, {symbol}: Trend Rider vs buy and hold", loc="left", fontsize=12)
+    ax.set_title(f"Equity: {label} vs buy and hold {BENCHMARK}", loc="left", fontsize=12)
     ax.yaxis.set_major_formatter(matplotlib.ticker.StrMethodFormatter("${x:,.0f}"))
     ax.grid(axis="y", color="#e5e5e5", linewidth=0.8)
     for side in ("top", "right"):
@@ -62,7 +79,8 @@ def plot_equity(strategy: Result, benchmark: Result, symbol: str, path: Path) ->
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--symbol", default="SPY")
+    p.add_argument("--strategy", default="trend_rider", choices=sorted(STRATEGIES))
+    p.add_argument("--symbols", nargs="+", default=["SPY"])
     p.add_argument("--start", type=date.fromisoformat, default=DEV_START)
     p.add_argument("--end", type=date.fromisoformat, default=DEV_END)
     p.add_argument("--cash", type=float, default=100_000)
@@ -71,34 +89,63 @@ def main() -> int:
     args = p.parse_args()
 
     con = connect(get_settings().duckdb_path)
-    bars = load_bars(con, args.symbol, args.start, args.end)
-    if bars.empty:
-        print(f"No bars for {args.symbol}. Run: python -m backend.scripts.download_bars")
+    bars = {s: load_bars(con, s, args.start, args.end) for s in args.symbols}
+    bench_bars = {BENCHMARK: load_bars(con, BENCHMARK, args.start, args.end)}
+    missing = [s for s, df in {**bars, **bench_bars}.items() if df.empty]
+    if missing:
+        print(
+            f"No bars for {missing}. Run: "
+            f"python -m backend.scripts.download_bars {' '.join(missing)}"
+        )
         return 1
 
+    n = len(args.symbols)
+    make = lambda: STRATEGIES[args.strategy](n)  # noqa: E731
+    make_bench = lambda: BuyAndHold()  # noqa: E731
     costs = CostModel(args.slippage_bps, args.commission)
-    strat = run_backtest(bars, TrendRider(), args.cash, costs)
-    bench = run_backtest(bars, BuyAndHold(), args.cash, costs)
+    kw = {"initial_cash": args.cash}
 
-    out = (
-        PROJECT_ROOT / "research" / "results" / f"trend_rider_{args.symbol}_{args.start}_{args.end}"
-    )
-    out.mkdir(parents=True, exist_ok=True)
-    strat.bars.to_csv(out / "bars_with_signals.csv", float_format="%.4f")
-    strat.trades.to_csv(out / "trades.csv", index=False, float_format="%.4f")
-    bench.bars.to_csv(out / "benchmark_bars.csv", float_format="%.4f")
+    gross, net = gross_and_net(bars, make, costs, **kw)
+    bench_gross, bench_net = gross_and_net(bench_bars, make_bench, costs, **kw)
     metrics = pd.DataFrame(
         {
-            "trend_rider": compute_metrics(strat),
-            f"buy_and_hold_{args.symbol}": compute_metrics(bench),
+            "strategy_before_costs": compute_metrics(gross),
+            "strategy_after_costs": compute_metrics(net),
+            f"{BENCHMARK}_before_costs": compute_metrics(bench_gross),
+            f"{BENCHMARK}_after_costs": compute_metrics(bench_net),
         }
     )
-    metrics.to_csv(out / "metrics.csv", float_format="%.4f")
-    plot_equity(strat, bench, args.symbol, out / "equity.png")
+    sweep = cost_sweep(bars, make, commission=args.commission, **kw)
+    breakeven = breakeven_bps(bars, make, commission=args.commission, high=BREAKEVEN_CAP, **kw)
 
-    print(f"{args.symbol} {bars.index[0].date()} to {bars.index[-1].date()}, {len(bars)} bars")
-    print(f"Costs: {args.slippage_bps} bps slippage per side, ${args.commission} per order\n")
+    tag = "-".join(args.symbols)
+    out = PROJECT_ROOT / "research" / "results" / f"{args.strategy}_{tag}_{args.start}_{args.end}"
+    out.mkdir(parents=True, exist_ok=True)
+    metrics.to_csv(out / "metrics.csv", float_format="%.4f")
+    yearly_table(net).to_csv(out / "yearly.csv", float_format="%.4f")
+    sweep.to_csv(out / "cost_sweep.csv", float_format="%.4f")
+    net.trades.to_csv(out / "trades.csv", index=False, float_format="%.4f")
+    net.fills.to_csv(out / "fills.csv", index=False, float_format="%.4f")
+    net.equity.to_csv(out / "equity.csv", float_format="%.4f")
+    for s, df in net.signals.items():
+        df.to_csv(out / f"bars_with_signals_{s}.csv", float_format="%.4f")
+    plot_equity(gross, net, bench_net, args.strategy.replace("_", " ").title(), out / "equity.png")
+
+    first, last = net.equity.index[0].date(), net.equity.index[-1].date()
+    print(f"{args.strategy} on {tag}, {first} to {last}")
+    print(
+        f"After costs = {args.slippage_bps} bps slippage per side + ${args.commission} per order\n"
+    )
     print(metrics.round(2).to_string())
+    print("\nYear by year (after costs):\n" + yearly_table(net).round(2).to_string())
+    print("\nCost sweep:\n" + sweep.round(2).to_string())
+    if breakeven is None:
+        be = "loses money even at zero cost"
+    elif breakeven >= BREAKEVEN_CAP:
+        be = f"above {BREAKEVEN_CAP:.0f} bps per side (still profitable at the search limit)"
+    else:
+        be = f"{breakeven} bps per side"
+    print(f"\nBreak-even slippage: {be}")
     print(f"\nWrote {out.relative_to(PROJECT_ROOT)}/")
     return 0
 
