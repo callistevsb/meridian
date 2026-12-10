@@ -112,7 +112,7 @@ EMA50 166.17; fill at the next open 171.17 × 1.0005 = 171.2556;
 floor(100,000 / 171.2556) = 583 shares.
 
 **Phase 1 gate: passed (2026-12-10).** Trades 1–5 were rebuilt independently in a
-spreadsheet (`research/results/trend_rider_SPY_2016-01-01_2021-12-31/trade_check.xlsx`).
+spreadsheet ([checks/trend-rider-v0-trade-check.xlsx](checks/trend-rider-v0-trade-check.xlsx)).
 Opens were read from `bars_with_signals.csv`. Fills (open × 1.0005 to buy,
 × 0.9995 to sell), share counts (cash ÷ buy fill, rounded down, compounding cash)
 and P&L were recalculated by formula. EMA20/EMA50 were recomputed from the closes

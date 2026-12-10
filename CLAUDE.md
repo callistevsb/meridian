@@ -174,3 +174,14 @@ meridian/
 | 2026-12-09 | Trend Rider fails if 2022–2023 Sharpe < half of 2016–2021 Sharpe, or its max drawdown is not smaller than SPY buy-and-hold's | A trend filter that doesn't reduce drawdown isn't worth having |
 | 2026-12-10 | Phase 1 gate passed | Trades 1–5 matched by hand in a spreadsheet |
 | 2026-12-10 | Every fix goes on its own branch, like features | Keeps `main` history reviewable |
+| 2026-12-10 | Phase 2 prioritises faster strategies: Mean Reversion first, then an intraday strategy on 5-min bars; Trend Rider v0 frozen as the slow baseline | Learn faster-trading strategies; v0 keeps a fixed reference |
+| 2026-12-10 | Report every backtest before costs and after costs, plus a cost sweep (0/2/5/10/20 bps per side) with the break-even cost | Faster strategies live or die on costs |
+| 2026-12-10 | Engine v1: portfolio (multi-symbol, shared cash), incremental `on_bar` strategies, any timeframe | Mean Reversion needs several positions; 5-min data needs linear-time runs |
+| 2026-12-10 | Trend Rider v0 validated as-is on 2022–2023; 2×ATR stop tested later as a separate variant | Falsification criteria were set against v0 |
+| 2026-12-10 | Stability shown as year-by-year results for 2016–2021; walk-forward optimization only if parameters get tuned | Parameters are fixed round values, nothing is fitted |
+| 2026-12-10 | Mean Reversion universe: SPY, QQQ, IWM, DIA, XLK, XLF, XLE, XLV, XLY, XLP, XLI, XLB, XLU, XLRE | Broad ETFs avoid most survivorship bias; XLC omitted (starts 2018) |
+| 2026-12-10 | Mean Reversion rules: buy next open when close > SMA200 and RSI(2) < 10 (Wilder); sell next open when RSI(2) > 70 or after 10 trading days; no price stop | Spec rules plus a time cap on holding |
+| 2026-12-10 | Mean Reversion sizing: up to 5 positions × 20% of equity, one per symbol, lowest RSI(2) first | Diversified, simple, reproducible |
+| 2026-12-10 | Costs: before = 0, after = 5 bps per side, for daily and intraday | One consistent assumption, stress-tested by the sweep |
+| 2026-12-10 | Intraday: SPY and QQQ, regular session only, flat by the close; first idea = opening range breakout on 5-min bars | Simple, explainable, published research to compare against |
+| 2026-12-10 | Dashboard v0 built after engine v1 and before Mean Reversion: prototype look, live Alpaca prices in watchlist and ticker tape, candlestick chart with EMA 20/50, paper equity and positions; strategy cards, signals and news stay placeholders | See real data on screen early; brings part of Phase 4 forward |
